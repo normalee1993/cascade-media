@@ -34,9 +34,12 @@ Sonarr → Settings → Connect → add a new **Webhook**:
 - **Name:** cascade-media (anything)
 - **URL:** `http://<cascade-media-host>:9191`
 - **Method:** POST
+- **Username / Password:** any username; the password must equal `WEBHOOK_SECRET` (v1.11.0+). Alternatively append `?token=<WEBHOOK_SECRET>` to the URL.
 - **Triggers:** check **On Series Add** only (the only event cascade-media handles)
 
-Without this, new series in Sonarr never trigger cascade-media's `process_new_series` and the cascade never runs.
+Without this, new series in Sonarr are only picked up by the next poll (`RUN_INTERVAL_MINUTES`). Without `WEBHOOK_SECRET` set, every webhook is answered 403 — same effect.
+
+Webhook server hardening (v1.11.0): auth checked before the body is read (401 wrong/missing secret, 403 none configured); `Content-Type: application/json` required (415 otherwise — blocks cross-site form posts); `series.id` must be a positive 32-bit int (400); already-queued ids are deduplicated and at most `MAX_PENDING_WEBHOOKS` (50) distinct series wait for a worker (503 beyond); request line + headers limited to 32 KiB (431); at most `MAX_WEBHOOK_CONNECTIONS` (8) concurrent connections, each torn down after 30 s total; all logged fields are control-character-escaped and truncated.
 
 ### 2. Jellyseerr/Overseerr → "Enable Automatic Search" UNCHECKED
 
@@ -125,15 +128,20 @@ SCHEDULER (scheduler.py) orchestrates everything:
 
 | File | Lines | Purpose |
 |------|-------|---------|
-| `scheduler.py` | 319 | Orchestrator - scheduling, webhook server, concurrency |
-| `media_automation.py` | 1418 | TV show lifecycle - monitoring, unlocking, queue management |
-| `trakt_discovery.py` | 1822 | Content discovery - Trakt + TMDB + Seerr with 13-stage filter + AI (Gemini) source |
-| `docker-compose.yml` | 18 | Docker Compose service definition |
-| `Dockerfile` | 12 | Container build (python:3.11-slim + requests + tzdata) |
-| `.env.example` | ~115 | Environment variable template |
-| `.github/workflows/docker-build.yml` | 35 | CI/CD for GHCR publishing |
-| `templates/cascade-media.xml` | ~200 | Unraid Community Applications template |
-| `README.md` | ~600 | User documentation |
+| `scheduler.py` | ~870 | Orchestrator - scheduling, authenticated webhook server, playback watchdog, concurrency |
+| `media_automation.py` | ~2620 | TV show lifecycle - monitoring, unlocking, queue management, matched-by-ID auto-import |
+| `trakt_discovery.py` | ~2510 | Content discovery - Trakt + TMDB + Seerr with 13-stage filter + AI (Gemini) source, alerts, `validate` |
+| `taste_profile.py` | ~640 | Statistical taste profile for AI discovery (v1.10.0) - Trakt/TMDB/Jellyfin stats rendered into the prompt |
+| `security_utils.py` | ~150 | Shared helpers (v1.11.0) - log/exception redaction, Retry-After clamp, safe logging, prompt sanitizing, private file writes |
+| `requirements.txt` | ~25 | Hash-pinned Python dependencies used by the Dockerfile and CI |
+| `docker-compose.yml` | ~50 | Docker Compose service definition (read-only, capabilities dropped) |
+| `Dockerfile` | ~45 | Container build (digest-pinned python:3.11-slim + hash-pinned deps; `/app` root-owned) |
+| `update.sh` | ~45 | Update helper - fast-forward only; asks for `--yes` when compose or the script itself changed |
+| `.env.example` | ~270 | Environment variable template |
+| `.github/workflows/docker-build.yml` | ~105 | CI/CD for GHCR publishing (tests, SHA-pinned actions) |
+| `.github/dependabot.yml` | ~25 | Weekly update PRs for actions, the base image and pip |
+| `templates/cascade-media.xml` | ~205 | Unraid Community Applications template |
+| `README.md` | ~580 | User documentation |
 | `logo.svg` | 1 | 100x100 SVG icon |
 | `LICENSE` | 21 | MIT License |
 | `data/media_automation.db` | - | SQLite database (7 tables, WAL mode) |
@@ -152,9 +160,11 @@ Entry point for the Docker container. Manages scheduling, concurrency, and the w
 | `RUN_INTERVAL_MINUTES` | 15 | Main polling interval |
 | `RUN_CATCHUP_ON_START` | true | Run catchup on startup |
 | `WEBHOOK_PORT` | 9191 | Sonarr webhook listener port |
+| `WEBHOOK_SECRET` | *(unset → webhooks refused)* | Shared secret Sonarr sends as Basic-auth password or `?token=` |
+| `MAX_WEBHOOK_CONNECTIONS` | 8 | Concurrent webhook connections |
+| `MAX_PENDING_WEBHOOKS` | 50 | Distinct queued webhook series before 503 |
 | `SCRIPT_TIMEOUT_MINUTES` | 30 | Poll/webhook script timeout |
 | `PLAYBACK_CHECK_INTERVAL` | 45 | Playback check interval (seconds) |
-| `PLAYBACK_SCRIPT_TIMEOUT` | 600 | Playback script timeout (seconds) |
 | `TRAKT_DISCOVERY_ENABLED` | false | Enable daily Trakt discovery |
 | `TRAKT_DISCOVERY_TIME` | 00:00 | Trakt run time (HH:MM, 24h) |
 | `TRAKT_DISCOVERY_TZ` | UTC | IANA timezone for scheduling |
@@ -165,8 +175,9 @@ Entry point for the Docker container. Manages scheduling, concurrency, and the w
 | Thread | Type | Lock | Purpose |
 |--------|------|------|---------|
 | Main | Main thread | `poll_lock` (non-blocking) | 15-min polling loop |
-| Webhook Server | Daemon | N/A | HTTPServer on port 9191 |
-| Playback Check | Daemon | `playback_lock` (non-blocking) | 45-sec playback detection |
+| Webhook Server | Daemon | N/A | BoundedThreadingHTTPServer on port 9191 (connection cap + per-connection deadline) |
+| Playback Check | Daemon | `playback_lock` (non-blocking) | 45-sec playback detection (in-process; stamps a heartbeat each iteration) |
+| Playback Watchdog | Daemon | N/A | Every 60 s: if no playback iteration finished within max(10× interval, 15 min), starts a fresh loop (the stale one exits if it wakes); `GET /` returns 503 while stalled |
 | Trakt Discovery | Daemon | `trakt_lock` (non-blocking) | Daily clock-based discovery |
 | Webhook Executor | ThreadPool(3) | `webhook_lock` (blocking) | Sequential webhook processing |
 
@@ -215,7 +226,7 @@ TV show download lifecycle: initial setup, watch progress monitoring, playback d
 | `NEW_SERIES_LOOKBACK_HOURS` | 24 | Hours to scan for new series |
 | `SABNZBD_QUEUE_WAIT_SECONDS` | 120 | Wait for downloads to appear in queue |
 | `DB_PATH` | /data/media_automation.db | Database location |
-| `DRY_RUN` | false | Log without making changes |
+| `DRY_RUN` | false | Log without making changes: no Sonarr/Seerr writes or queue deletes, and no DB state (claims, done, unlocked) |
 | `LOG_LEVEL` | INFO | Logging verbosity |
 
 ### CLI Commands
@@ -528,7 +539,7 @@ title TEXT, source TEXT, requested_at TEXT
 | `/api/v3/queue` | GET | Download queue |
 | `/api/v3/queue/{id}` | DELETE | Cancel download |
 
-> **Known limitation — "matched by ID" import blocks.** When a completed download's release name doesn't parse to a library title (e.g. `Battlestar.Galactica.2005.S02E01` vs `Battlestar Galactica (2003)`), Sonarr/Radarr can only match it via grab-history ID and refuses to auto-import as a safety measure (`importBlocked`/`importPending`, *"Automatic import is not possible / Manual Import required"*). There is no config toggle to force import-by-ID; today these require a manual import in Activity → Queue. Auto-resolving them from the scheduler (`GET /api/v3/manualimport?downloadId=` → `POST /api/v3/command {"name":"ManualImport"}`) is tracked in `project_backlog.md`.
+> **Known limitation — "matched by ID" import blocks.** When a completed download's release name doesn't parse to a library title (e.g. `Battlestar.Galactica.2005.S02E01` vs `Battlestar Galactica (2003)`), Sonarr/Radarr can only match it via grab-history ID and refuses to auto-import as a safety measure (`importBlocked`/`importPending`, *"Automatic import is not possible / Manual Import required"*). There is no config toggle to force import-by-ID. Since v1.8.0 the scheduler resolves them itself when `AUTO_IMPORT_BLOCKED=true` (`GET /api/v3/manualimport?downloadId=` → `POST /api/v3/command {"name":"ManualImport"}`). Since v1.11.0 it only acts on the *arr's own "matched to series/movie by ID" message (not the release name), skips candidates with any `rejections` and sample files, skips a download whose files map to the same movie/episode, and handles each downloadId once per run; DRY_RUN performs the read-only lookup and logs the files it would import.
 
 ### Jellyfin
 | Endpoint | Usage |
