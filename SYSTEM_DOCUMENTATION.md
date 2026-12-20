@@ -128,15 +128,20 @@ SCHEDULER (scheduler.py) orchestrates everything:
 
 | File | Lines | Purpose |
 |------|-------|---------|
-| `scheduler.py` | 319 | Orchestrator - scheduling, webhook server, concurrency |
-| `media_automation.py` | 1418 | TV show lifecycle - monitoring, unlocking, queue management |
-| `trakt_discovery.py` | 1822 | Content discovery - Trakt + TMDB + Seerr with 13-stage filter + AI (Gemini) source |
-| `docker-compose.yml` | 18 | Docker Compose service definition |
-| `Dockerfile` | 12 | Container build (python:3.11-slim + requests + tzdata) |
-| `.env.example` | ~115 | Environment variable template |
-| `.github/workflows/docker-build.yml` | 35 | CI/CD for GHCR publishing |
-| `templates/cascade-media.xml` | ~200 | Unraid Community Applications template |
-| `README.md` | ~600 | User documentation |
+| `scheduler.py` | ~870 | Orchestrator - scheduling, authenticated webhook server, playback watchdog, concurrency |
+| `media_automation.py` | ~2620 | TV show lifecycle - monitoring, unlocking, queue management, matched-by-ID auto-import |
+| `trakt_discovery.py` | ~2510 | Content discovery - Trakt + TMDB + Seerr with 13-stage filter + AI (Gemini) source, alerts, `validate` |
+| `taste_profile.py` | ~640 | Statistical taste profile for AI discovery (v1.10.0) - Trakt/TMDB/Jellyfin stats rendered into the prompt |
+| `security_utils.py` | ~150 | Shared helpers (v1.11.0) - log/exception redaction, Retry-After clamp, safe logging, prompt sanitizing, private file writes |
+| `requirements.txt` | ~25 | Hash-pinned Python dependencies used by the Dockerfile and CI |
+| `docker-compose.yml` | ~50 | Docker Compose service definition (read-only, capabilities dropped) |
+| `Dockerfile` | ~45 | Container build (digest-pinned python:3.11-slim + hash-pinned deps; `/app` root-owned) |
+| `update.sh` | ~45 | Update helper - fast-forward only; asks for `--yes` when compose or the script itself changed |
+| `.env.example` | ~270 | Environment variable template |
+| `.github/workflows/docker-build.yml` | ~105 | CI/CD for GHCR publishing (tests, SHA-pinned actions) |
+| `.github/dependabot.yml` | ~25 | Weekly update PRs for actions, the base image and pip |
+| `templates/cascade-media.xml` | ~205 | Unraid Community Applications template |
+| `README.md` | ~580 | User documentation |
 | `logo.svg` | 1 | 100x100 SVG icon |
 | `LICENSE` | 21 | MIT License |
 | `data/media_automation.db` | - | SQLite database (7 tables, WAL mode) |

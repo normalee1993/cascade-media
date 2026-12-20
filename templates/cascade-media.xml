@@ -86,8 +86,6 @@
 
   <Config Name="Playback Check Interval (seconds)" Target="PLAYBACK_CHECK_INTERVAL" Default="45" Mode="" Description="How often to poll Jellyfin for active playback sessions." Type="Variable" Display="advanced" Required="false" Mask="false">45</Config>
 
-  <Config Name="Playback Script Timeout (seconds)" Target="PLAYBACK_SCRIPT_TIMEOUT" Default="600" Mode="" Description="Maximum time the playback check script is allowed to run before being killed." Type="Variable" Display="advanced" Required="false" Mask="false">600</Config>
-
   <!-- ═══════════════════════════════════════════════════════════════ -->
   <!-- TRAKT DISCOVERY — CORE                                          -->
   <!-- ═══════════════════════════════════════════════════════════════ -->
