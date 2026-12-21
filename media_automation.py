@@ -17,7 +17,8 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
-from security_utils import (clamp_retry_after, redact, redact_exception, same_host_redirect,
+from security_utils import (clamp_retry_after, jellyfin_auth_headers, redact, redact_exception,
+                            same_host_redirect,
                             tighten_file_mode)
 
 # ============================================================
@@ -111,7 +112,7 @@ DRY_RUN = os.getenv("DRY_RUN", "false").lower() == "true"
 # ============================================================
 SONARR_HEADERS = {"X-Api-Key": SONARR_API_KEY, "Content-Type": "application/json"}
 RADARR_HEADERS = {"X-Api-Key": RADARR_API_KEY, "Content-Type": "application/json"}
-JELLYFIN_HEADERS = {"X-Emby-Token": JELLYFIN_API_KEY, "Content-Type": "application/json"}
+JELLYFIN_HEADERS = {**jellyfin_auth_headers(JELLYFIN_API_KEY), "Content-Type": "application/json"}
 SEERR_HEADERS = {"X-Api-Key": SEERR_API_KEY, "Content-Type": "application/json"}
 
 
@@ -165,7 +166,7 @@ def _api_request_with_retry(method, url, headers, max_retries=3, session=None, *
     every other (subprocess) entrypoint.
 
     Redirects are not followed automatically: requests would re-send our
-    X-Api-Key / X-Emby-Token header to whatever host a 3xx names. A redirect to
+    X-Api-Key header to whatever host a 3xx names. A redirect to
     the same host (incl. an http->https upgrade) is followed once; anything else
     is refused (S8). Every logged URL and every re-raised exception is redacted
     (URL userinfo + query-string keys) so credentials never reach logs (S11).

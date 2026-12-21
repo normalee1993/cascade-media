@@ -4,6 +4,14 @@ All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.11.1] - 2026-12-20
+
+### Fixed
+- **Jellyfin 12: every Jellyfin request returned 401.** Jellyfin 12 disables the legacy `X-Emby-Token` header (and `?api_key=`) by default, so with a valid key the watch-progress unlock, the playback unlock, the in-progress priority boost, the taste profile's Jellyfin signals and the `validate` Jellyfin probe all failed with `401 Unauthorized`. Every Jellyfin call now sends `Authorization: MediaBrowser Token="<key>"` (new `security_utils.jellyfin_auth_headers`). No configuration change: the same `JELLYFIN_API_KEY` keeps working.
+
+### Notes
+- SemVer: PATCH. 331 unit tests.
+
 ## [v1.11.0] - 2026-11-05
 
 Security and correctness release from a full-repo security review plus a review of v1.10.0: 41 security findings and 15 taste-profile findings, each confirmed by two independent verifiers. **One breaking change:** Sonarr webhooks now need a shared secret.

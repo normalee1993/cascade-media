@@ -72,7 +72,7 @@ def same_host_redirect(url, location):
     same scheme or an http->https upgrade. Returns None otherwise.
 
     requests strips only the Authorization header on a cross-host redirect, so a
-    custom X-Api-Key / X-Emby-Token header would be forwarded to any host a 3xx
+    custom X-Api-Key header would be forwarded to any host a 3xx
     names. Callers disable automatic redirects and use this instead.
     """
     from urllib.parse import urljoin, urlsplit
@@ -145,3 +145,16 @@ def sanitize_prompt_text(value, maxlen=150):
     if len(text) > maxlen:
         text = text[:maxlen].rstrip() + "…"
     return text
+
+
+def jellyfin_auth_headers(api_key):
+    """Auth headers for a Jellyfin API key.
+
+    Jellyfin 12 disabled the legacy authorization forms by default: the
+    X-Emby-Token header and the ?api_key= query value
+    are answered 401 (seen 2026-12-20 on Jellyfin 12.4.0 with a valid key).
+    The `Authorization: MediaBrowser Token="..."` form is the documented one and
+    is accepted by 12.x, so it is the only form the project sends.
+    Bonus: requests strips the Authorization header on a cross-host redirect.
+    """
+    return {"Authorization": f'MediaBrowser Token="{api_key}"'}

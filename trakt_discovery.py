@@ -19,7 +19,8 @@ import ssl
 from datetime import datetime, timedelta, timezone
 
 import taste_profile
-from security_utils import (clamp_retry_after, redact, redact_exception, same_host_redirect,
+from security_utils import (clamp_retry_after, jellyfin_auth_headers, redact, redact_exception,
+                            same_host_redirect,
                             sanitize_prompt_text, tighten_file_mode, write_private_file)
 
 # ============================================================
@@ -268,7 +269,7 @@ def _api_request_with_retry(method, url, headers, max_retries=3, **kwargs):
     """Make API request with retry logic for transient failures.
 
     Redirects are not auto-followed (requests would forward X-Api-Key /
-    X-Emby-Token to any host a 3xx names); a same-host redirect, incl. an
+    the Jellyfin token to any host a 3xx names); a same-host redirect, incl. an
     http->https upgrade, is followed once (S24). Retry-After is clamped to
     0..120s (S23). Every exception that leaves this function has its message
     redacted, so callers that log or alert on it can't leak TMDB's api_key (S21).
@@ -2343,7 +2344,7 @@ def _probe_jellyfin(results):
         _validate_print_fail("Jellyfin", "JELLYFIN_URL / JELLYFIN_API_KEY not set (required)")
         results["required_fail"] = True
         return
-    headers = {"X-Emby-Token": JELLYFIN_API_KEY, "Content-Type": "application/json"}
+    headers = {**jellyfin_auth_headers(JELLYFIN_API_KEY), "Content-Type": "application/json"}
     try:
         data = _api_request_with_retry(
             requests.get, f"{JELLYFIN_URL}/System/Info", headers, max_retries=1
