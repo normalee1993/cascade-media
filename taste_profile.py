@@ -35,7 +35,7 @@ from datetime import datetime, timedelta, timezone
 
 import requests
 
-from security_utils import redact, sanitize_prompt_text
+from security_utils import jellyfin_auth_headers, redact, sanitize_prompt_text
 
 log = logging.getLogger("taste_profile")
 
@@ -194,13 +194,13 @@ def load_metadata(conn):
 # ============================================================
 def _jellyfin_get(url, api_key, endpoint, params=None, attempts=2):
     """GET a Jellyfin endpoint. One retry on a transient failure; redirects are
-    not followed (they would carry X-Emby-Token to another host); errors are
+    not followed (never send the API key to another host); errors are
     re-raised with credentials redacted."""
     last = None
     for attempt in range(attempts):
         try:
             resp = requests.get(f"{url.rstrip('/')}{endpoint}", params=params or {},
-                                headers={"X-Emby-Token": api_key}, timeout=60,
+                                headers=jellyfin_auth_headers(api_key), timeout=60,
                                 allow_redirects=False)
             if 300 <= resp.status_code < 400:
                 raise requests.exceptions.RequestException(
