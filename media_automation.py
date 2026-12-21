@@ -259,6 +259,11 @@ def radarr_post(endpoint, data, session=None):
     return _api_request_with_retry(requests.post, f"{RADARR_URL}/api/v3{endpoint}", RADARR_HEADERS, session=session, json=data)
 
 
+def radarr_put(endpoint, data, session=None):
+    """PUT request to Radarr API."""
+    return _api_request_with_retry(requests.put, f"{RADARR_URL}/api/v3{endpoint}", RADARR_HEADERS, session=session, json=data)
+
+
 def sonarr_delete(endpoint):
     """DELETE request to Sonarr API. No-op (logged) in DRY_RUN (S38)."""
     url = f"{SONARR_URL}/api/v3{endpoint}"
