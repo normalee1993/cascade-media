@@ -19,6 +19,7 @@ COPY media_automation.py /app/
 COPY scheduler.py /app/
 COPY trakt_discovery.py /app/
 COPY taste_profile.py /app/
+COPY favorites.py /app/
 
 # Byte-compile at build time so the read-only /app never needs __pycache__
 # writes at runtime.

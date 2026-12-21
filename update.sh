@@ -22,7 +22,7 @@ if [ "$(git rev-parse HEAD)" = "$(git rev-parse "$UPSTREAM")" ]; then
     echo "Repository already up to date."
 else
     echo "Incoming commits:"
-    git log --oneline "HEAD..$UPSTREAM"
+    git --no-pager log --oneline "HEAD..$UPSTREAM"
 
     SENSITIVE="$(git diff --name-only HEAD "$UPSTREAM" -- docker-compose.yml update.sh)"
     if [ -n "$SENSITIVE" ] && [ "$ASSUME_YES" != true ]; then

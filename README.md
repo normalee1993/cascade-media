@@ -38,6 +38,39 @@ Sonarr and Radarr sometimes park a perfectly good download in the queue with **"
 
 Safeguards (v1.11.0): a manual import bypasses the *arr's own import checks, so the script never forces through a file the *arr itself rejected (Sample, "Not an upgrade", not in the grabbed release, …), skips sample files, and skips the whole download if two files would map to the same movie or episode (one would silently replace the other). Each download is imported once per cycle, even when Sonarr lists a season pack once per episode, and only the *arr's own "matched to series/movie by ID" message triggers it — never the release name. Run with `DRY_RUN=true` to see exactly which files would be imported.
 
+### Favorites: heart a title to protect it (and upgrade a movie)
+
+Off by default. When a tracked user hearts something in Jellyfin — or in a client that syncs favorites back to Jellyfin, such as Infuse — the favorites job acts on it within about a minute:
+
+| You heart… | What happens |
+|---|---|
+| A movie on your `FAVORITES_FROM_PROFILE` quality profile | Radarr: moved to `FAVORITES_TO_PROFILE`, tagged `favorites`, set monitored, searched once. When the better release is grabbed — now, or later via Radarr's own RSS sync — its download is raised to **High priority** in SABnzbd. |
+| A movie on any other profile (including one already on the "to" profile) | Tagged `favorites` only. |
+| A show, or any season or episode of it | The whole series is tagged `favorites` in Sonarr. Quality is never changed and nothing is downloaded. |
+
+A Jellyfin favorite is a per-user flag that Radarr, Sonarr and cleanup tools can't see. The tag is what makes it visible: add it to your cleanup tool's exclusion list (for Jellysweep, `exclude_tags` under both movies and TV) and a hearted title is never swept.
+
+Things it never does: downgrade a movie, undo anything when a heart is removed, handle the same title twice (so moving a movie back by hand sticks), or touch a title that isn't in Radarr/Sonarr (logged and skipped).
+
+**Turning it on safely**
+
+1. Set `FAVORITES_ENABLED=true`, `FAVORITES_FROM_PROFILE` and `FAVORITES_TO_PROFILE` (profile names exactly as Radarr shows them), and leave `FAVORITES_DRY_RUN=true`. Recreate the container.
+2. Run `validate` (below) — it confirms both profiles exist and lists the tracked users.
+3. Read the log: every current favorite appears once as `[DRY RUN] Would upgrade …` or `[DRY RUN] Would tag …`. Nothing has been changed.
+4. Happy with the list? Set `FAVORITES_DRY_RUN=false` and recreate the container. **Every title in that list is then processed on the first pass**, so if you have many hearted movies on the "from" profile, that is many large downloads at once.
+
+There is no built-in size budget — a Remux is commonly 50–80 GB. Limit usage in your download client if you need a cap.
+
+```bash
+# One pass right now (dry run forced, whatever the container is set to)
+docker exec -e FAVORITES_DRY_RUN=true cascade-media python -u /app/favorites.py run
+
+# What has been processed so far
+docker exec cascade-media python -u /app/favorites.py status
+```
+
+Cost: an idle check is one small Jellyfin request per tracked user every `FAVORITES_CHECK_INTERVAL_SECONDS` (default 45). Radarr and Sonarr are only contacted when a new heart shows up. If no better release exists yet, the job does not keep searching — the movie simply stays monitored on the new profile and Radarr picks the release up through its normal RSS sync; the job keeps watching for that download for 30 days so it can still raise its priority.
+
 ## Trakt Content Discovery
 
 Automatically discovers trending, popular, and recommended content via the Trakt API and requests it through Seerr. TV shows request only Season 1 — the core automation's E01-preview logic handles progressive unlocking as people watch.
@@ -214,7 +247,7 @@ docker exec cascade-media python -u /app/trakt_discovery.py test-alert --verify
 docker exec cascade-media python -u /app/trakt_discovery.py validate
 ```
 
-It checks **Trakt** (token presence/validity + an authed ping), **TMDB**, **Seerr**, **Sonarr**, **Radarr**, **Jellyfin** (server reachability plus that each `JELLYFIN_USER_IDS` entry is a real UUID, not a display name), **SABnzbd**, and **alert channels**. Required services (Trakt, Sonarr, Jellyfin) failing makes the command exit non-zero; optional services that aren't configured (TMDB, Seerr, Radarr, SABnzbd, alerts) are reported as skipped and don't fail the run. Add `--send` to fire a real test alert as part of the run. Secrets in any echoed URL or error are redacted.
+It checks **Trakt** (token presence/validity + an authed ping), **TMDB**, **Seerr**, **Sonarr**, **Radarr**, **Jellyfin** (server reachability plus that each `JELLYFIN_USER_IDS` entry is a real UUID, not a display name), **SABnzbd**, **alert channels**, and — when `FAVORITES_ENABLED=true` — the **favorites job** settings (both quality profile names exist in Radarr, the tag, the tracked users, the SABnzbd priority, and whether it is in dry-run or live mode). Required services (Trakt, Sonarr, Jellyfin) failing makes the command exit non-zero; optional services that aren't configured (TMDB, Seerr, Radarr, SABnzbd, alerts) are reported as skipped and don't fail the run. Add `--send` to fire a real test alert as part of the run. Secrets in any echoed URL or error are redacted.
 
 ### `test-alert --verify` — confirm alert delivery
 
@@ -287,8 +320,8 @@ All configuration is done via the `.env` file. See `.env.example` for a template
 |----------|---------|-------------|
 | `SONARR_URL` | Required | Sonarr server URL |
 | `SONARR_API_KEY` | | Sonarr API key |
-| `RADARR_URL` | | Radarr server URL (enables movie auto-import) |
-| `RADARR_API_KEY` | | Radarr API key (enables movie auto-import) |
+| `RADARR_URL` | | Radarr server URL (enables movie auto-import and the favorites job) |
+| `RADARR_API_KEY` | | Radarr API key (enables movie auto-import and the favorites job) |
 | `AUTO_IMPORT_BLOCKED` | `true` | Auto-resolve Sonarr/Radarr "matched by ID — Manual Import required" queue blocks (Radarr handling needs `RADARR_URL`/`RADARR_API_KEY`). Files the *arr rejected (sample, not an upgrade, …) and ambiguous multi-file downloads are never forced — see [Matched-by-ID auto-import](#matched-by-id-auto-import) |
 | `JELLYFIN_URL` | Required | Jellyfin server URL |
 | `JELLYFIN_API_KEY` | | Jellyfin API key |
@@ -356,6 +389,15 @@ All configuration is done via the `.env` file. See `.env.example` for a template
 | `AI_TIMEOUT_SECONDS` | `300` | Max wait for the Gemini call. Pair with `TRAKT_SCRIPT_TIMEOUT` ≥ this + 120 |
 | `AI_MIN_RATING` | `TRAKT_MIN_RATING` | AI-source-only rating floor (lower to admit newer titles) |
 | `AI_MIN_VOTES` | `TRAKT_MIN_VOTES` | AI-source-only vote floor (lower for brand-new titles with few Trakt votes) |
+| `FAVORITES_ENABLED` | `false` | Turn on the [favorites job](#favorites-heart-a-title-to-protect-it-and-upgrade-a-movie). Needs `RADARR_URL`/`RADARR_API_KEY`. |
+| `FAVORITES_DRY_RUN` | `true` | With the job enabled, only log what it would do — no Radarr/Sonarr/SABnzbd change, no database write. Set `false` to go live. The global `DRY_RUN=true` also forces a dry run. |
+| `FAVORITES_FROM_PROFILE` | | Radarr quality profile **name** a hearted movie must be on to be upgraded. Required when the job is enabled. |
+| `FAVORITES_TO_PROFILE` | | Radarr quality profile **name** a hearted movie is moved to. Required when the job is enabled. |
+| `FAVORITES_TAG` | `favorites` | Tag written to Radarr and Sonarr (created if missing). Lowercase `a-z`, `0-9`, `-`. |
+| `FAVORITES_TAG_SERIES` | `true` | Also tag hearted shows (and shows with a hearted season/episode) in Sonarr. `false` = movies only. |
+| `FAVORITES_SAB_PRIORITY` | `high` | SABnzbd priority for an upgraded movie's download: `low`, `normal`, `high`, `force`. `normal` leaves it alone. |
+| `FAVORITES_CHECK_INTERVAL_SECONDS` | `45` | How often to look for new hearts. Rides on the playback check, so values below `PLAYBACK_CHECK_INTERVAL` have no extra effect. |
+| `FAVORITES_JELLYFIN_USER_IDS` | `JELLYFIN_USER_IDS` | Comma-separated Jellyfin user IDs whose hearts count. |
 
 ### Finding Your Seerr User ID
 
@@ -556,6 +598,14 @@ cascade-media holds full-admin API keys for Sonarr, Radarr, Seerr, Jellyfin and 
 - Manual fix: Activity → Queue → click the ⚠️ on the item → **Manual Import** → tick the file (series/episode are pre-filled) → **Import**.
 - Stop it re-grabbing the same offender: add a Release Profile *Must Not Contain* rule or a Custom Format that scores down the mis-named release group / wrong-year releases.
 - Automatic: with `AUTO_IMPORT_BLOCKED=true` (default) the scheduler clears these itself each cycle — see [Matched-by-ID auto-import](#matched-by-id-auto-import). Items it skips (rejected files, samples, two files for one episode) are logged and still need the manual fix above.
+
+**Hearted a movie and nothing happened**
+- The job is off unless `FAVORITES_ENABLED=true`, and logs only (`[DRY RUN] Would upgrade …`) until `FAVORITES_DRY_RUN=false`. The startup log line `Favorites job: …` shows which mode it is in.
+- Run `validate`: a `✗ Favorites profiles` line means a profile name doesn't match Radarr (it lists the names Radarr has).
+- `… is not in Radarr; skipping` — the movie is matched by TMDB id and isn't in Radarr. It is re-checked every 15 minutes.
+- The heart must belong to a user in `FAVORITES_JELLYFIN_USER_IDS` (default: `JELLYFIN_USER_IDS`).
+- A movie is handled once. `docker exec cascade-media python -u /app/favorites.py status` shows what was already processed; a movie upgraded earlier and moved back by hand is deliberately left alone.
+- Upgraded but still the old file: no better release was available at search time. Radarr keeps the movie monitored on the new profile and grabs one when it appears.
 
 **Want to change what season is fully monitored**
 - Use the `reprocess` command after adjusting the request in Seerr.
