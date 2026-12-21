@@ -4,6 +4,15 @@ All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.12.1] - 2026-12-20
+
+### Changed
+- **Python libraries updated** (patch-level, no behaviour change): `requests` 2.34.0 → 2.34.2, `urllib3` 2.8.0 → 2.8.1, `idna` 3.20 → 3.22, `charset-normalizer` 3.5.2 → 3.5.3, `certifi` 2026.10.23 → 2026.11.20 (refreshed CA bundle), `tzdata` 2026.2 → 2026.6 (current time-zone rules). Still hash-pinned; every hash was checked against PyPI.
+- **CI only:** GitHub Actions updated and still pinned to commit SHAs (`actions/checkout` v7.0.1, `actions/setup-python` v7.1.0, `docker/login-action` v4.8.0, `docker/metadata-action` v6.2.0, `docker/build-push-action` v7.4.0). No effect on the image.
+
+### Notes
+- SemVer: PATCH. No configuration changes. 377 unit tests.
+
 ## [v1.12.0] - 2026-12-20
 
 ### Added
@@ -359,6 +368,7 @@ Initial public release.
 - **Docker image** published to GHCR (`ghcr.io/normalee1993/cascade-media`).
 - **Unraid Community Applications template** in `templates/cascade-media.xml`.
 
+[v1.12.1]: https://github.com/normalee1993/cascade-media/releases/tag/v1.12.1
 [v1.12.0]: https://github.com/normalee1993/cascade-media/releases/tag/v1.12.0
 [v1.11.1]: https://github.com/normalee1993/cascade-media/releases/tag/v1.11.1
 [v1.11.0]: https://github.com/normalee1993/cascade-media/releases/tag/v1.11.0
