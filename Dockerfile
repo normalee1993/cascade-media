@@ -19,6 +19,8 @@ COPY media_automation.py /app/
 COPY scheduler.py /app/
 COPY trakt_discovery.py /app/
 COPY taste_profile.py /app/
+# Web GUI package (settings overlay + server + static page assets)
+COPY webui/ /app/webui/
 
 # Byte-compile at build time so the read-only /app never needs __pycache__
 # writes at runtime.

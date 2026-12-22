@@ -10,9 +10,9 @@
   <Project>https://github.com/normalee1993/cascade-media</Project>
   <Overview>Automated media management connecting Sonarr, Jellyfin, Seerr, and SABnzbd. Discovers trending and recommended content via Trakt and requests it through Seerr. For TV shows, downloads only the requested season — with progressive unlocking as people watch — so storage stays lean. Playback-aware: starting a preview episode immediately prioritises the next download in SABnzbd.</Overview>
   <Category>MediaApp:Other Tools:</Category>
-  <WebUI/>
+  <WebUI>http://[IP]:[PORT:9292]/</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/normalee1993/cascade-media/main/templates/cascade-media.xml</TemplateURL>
-  <Icon>https://cdn.jsdelivr.net/gh/normalee1993/cascade-media@main/logo.svg</Icon>
+  <Icon>https://cdn.jsdelivr.net/gh/normalee1993/cascade-media@main/logo.png</Icon>
   <ExtraParams>--read-only --tmpfs /tmp:size=16m --cap-drop=ALL --security-opt=no-new-privileges:true</ExtraParams>
   <PostArgs/>
   <CPUset/>
@@ -33,6 +33,10 @@
   <!-- ═══════════════════════════════════════════════════════════════ -->
 
   <Config Name="Webhook Port" Target="9191" Default="9191" Mode="tcp" Description="Port for incoming Sonarr webhooks. Must match the WEBHOOK_PORT variable below." Type="Port" Display="always" Required="true" Mask="false">9191</Config>
+
+  <Config Name="Web GUI Port" Target="9292" Default="9292" Mode="tcp" Description="Port for the settings web GUI. Must match the WEBUI_PORT variable. The GUI only listens when a Web GUI Password is set." Type="Port" Display="always" Required="false" Mask="false">9292</Config>
+
+  <Config Name="Web GUI Password" Target="WEBUI_PASSWORD" Default="" Mode="" Description="Password for the settings web GUI (any username). The GUI can change API keys, so it stays OFF until this is set. Use a long random string." Type="Variable" Display="always" Required="false" Mask="true"></Config>
 
   <!-- ═══════════════════════════════════════════════════════════════ -->
   <!-- CORE SERVICES                                                   -->

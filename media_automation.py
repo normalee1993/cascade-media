@@ -7,6 +7,11 @@ Media Automation for Unraid
 - Runs on a configurable schedule
 """
 
+# GUI-saved settings (webui/) are layered over the container's environment
+# here, BEFORE anything below reads configuration. No-op when none are saved.
+from webui import overlay as _config_overlay
+_config_overlay.apply()
+
 import requests
 import json
 import re

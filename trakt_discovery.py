@@ -7,6 +7,11 @@ Trakt Content Discovery for cascade-tv
 - OAuth device code flow for Trakt authentication
 """
 
+# GUI-saved settings (webui/) are layered over the container's environment
+# here, BEFORE anything below reads configuration. No-op when none are saved.
+from webui import overlay as _config_overlay
+_config_overlay.apply()
+
 import requests
 import json
 import time
