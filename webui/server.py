@@ -8,6 +8,8 @@ keys, so it never runs unauthenticated). Listens on WEBUI_PORT (default 9292).
   POST /api/config       {"set": {KEY: value}, "reset": [KEY]} -> save overrides
   POST /api/validate     run `trakt_discovery.py validate`, return its output
   POST /api/restart      restart the scheduler process in place
+  GET  /api/trakt        Trakt connection status (+ a sign-in code if one is pending)
+  POST /api/trakt/connect, /api/trakt/cancel   start / abandon a device-code sign-in
 
 Secrets are write-only: the API reports whether one is set, never its value.
 """
@@ -25,7 +27,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
-from . import overlay, schema
+from . import overlay, schema, trakt_auth
 
 log = logging.getLogger("webui")
 
@@ -34,7 +36,6 @@ STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.css": ("app.css", "text/css; charset=utf-8"),
-    "/themes.css": ("themes.css", "text/css; charset=utf-8"),
     "/app.js": ("app.js", "application/javascript; charset=utf-8"),
     "/logo.svg": ("logo.svg", "image/svg+xml"),
 }
@@ -267,6 +268,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/config":
             self._json(200, describe_config())
             return
+        if path == "/api/trakt":
+            self._json(200, trakt_auth.status())
+            return
         static = STATIC_FILES.get(path)
         if static is None:
             self._json(404, {"error": "not found"})
@@ -314,6 +318,12 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 _validate_lock.release()
             self._json(200, {"ok": ok, "output": output})
+        elif path == "/api/trakt/connect":
+            ok, message = trakt_auth.start()
+            self._json(200 if ok else 400, {"ok": ok, "message": message, "trakt": trakt_auth.status()})
+        elif path == "/api/trakt/cancel":
+            trakt_auth.cancel()
+            self._json(200, {"trakt": trakt_auth.status()})
         elif path == "/api/restart":
             self._json(202, {"status": "restarting"})
             threading.Thread(target=_trigger_restart, daemon=True, name="webui-restart").start()

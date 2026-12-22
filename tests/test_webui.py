@@ -23,7 +23,7 @@ from unittest.mock import patch
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from webui import overlay, schema, server
+from webui import overlay, schema, server, trakt_auth
 
 
 def _env_example_keys():
@@ -178,7 +178,7 @@ class ServerTest(_Isolated):
         self.assertEqual(self.request("/api/config", body={"set": {}}, password="wrong")[0], 401)
 
     def test_serves_page_and_assets(self):
-        for path in ("/", "/app.js", "/app.css", "/themes.css", "/logo.svg"):
+        for path in ("/", "/app.js", "/app.css", "/logo.svg"):
             status, body = self.request(path)
             self.assertEqual(status, 200, path)
             self.assertTrue(body)
@@ -243,6 +243,117 @@ class ServerTest(_Isolated):
             status, body = self.request("/api/validate", body={})
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body), {"ok": True, "output": "✓ Sonarr"})
+
+
+class _Resp:
+    def __init__(self, status_code, data=None):
+        self.status_code = status_code
+        self._data = data or {}
+
+    def json(self):
+        return self._data
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise trakt_auth.requests.exceptions.HTTPError(str(self.status_code))
+
+
+class TraktAuthTest(_Isolated):
+    def setUp(self):
+        super().setUp()
+        env = patch.dict(os.environ, {"DB_PATH": os.path.join(self.tmp.name, "test.db"),
+                                      "TRAKT_CLIENT_ID": "cid", "TRAKT_CLIENT_SECRET": "csecret"})
+        env.start()
+        self.addCleanup(env.stop)
+        trakt_auth.cancel()
+        trakt_auth._verify_cache.update(token=None, at=0.0, ok=None)
+        self.addCleanup(trakt_auth.cancel)
+
+    def _wait_for_result(self):
+        for _ in range(200):
+            result = trakt_auth.status()["result"]
+            if result:
+                return result
+            threading.Event().wait(0.01)
+        self.fail("sign-in never finished")
+
+    def test_unconfigured_and_disconnected(self):
+        self.assertEqual(trakt_auth.status()["state"], "disconnected")  # no DB yet
+        with patch.dict(os.environ, {"TRAKT_CLIENT_SECRET": ""}):
+            self.assertEqual(trakt_auth.status()["state"], "unconfigured")
+            self.assertFalse(trakt_auth.start()[0])
+
+    def test_connected_expired_and_rejected(self):
+        trakt_auth.save_tokens({"access_token": "a", "refresh_token": "r", "expires_in": 7 * 86400})
+        with patch.object(trakt_auth.requests, "get", return_value=_Resp(200)):
+            status = trakt_auth.status()
+        self.assertEqual((status["state"], status["days_left"]), ("connected", 6))
+        trakt_auth._verify_cache.update(token=None)
+        with patch.object(trakt_auth.requests, "get", return_value=_Resp(401)):
+            self.assertEqual(trakt_auth.status()["state"], "rejected")
+        trakt_auth._verify_cache.update(token=None)
+        with patch.object(trakt_auth.requests, "get",
+                          side_effect=trakt_auth.requests.exceptions.ConnectionError()):
+            self.assertEqual(trakt_auth.status()["state"], "connected")  # can't tell -> trust expiry
+        trakt_auth.save_tokens({"access_token": "a", "refresh_token": "r", "expires_in": -5})
+        self.assertEqual(trakt_auth.status()["state"], "expired")
+
+    def test_device_flow_stores_tokens(self):
+        code = _Resp(200, {"device_code": "dev", "user_code": "ABCD1234", "interval": 0,
+                           "verification_url": "https://trakt.tv/activate", "expires_in": 600})
+        answers = [_Resp(400), _Resp(200, {"access_token": "new-a", "refresh_token": "new-r",
+                                           "expires_in": 7 * 86400})]
+
+        def post(url, json=None, timeout=None):
+            if url.endswith("/oauth/device/code"):
+                self.assertEqual(json, {"client_id": "cid"})
+                return code
+            self.assertEqual(json, {"code": "dev", "client_id": "cid", "client_secret": "csecret"})
+            return answers.pop(0)
+
+        with patch.object(trakt_auth.requests, "post", side_effect=post), \
+                patch.object(trakt_auth.time, "sleep"), \
+                patch.object(trakt_auth.requests, "get", return_value=_Resp(200)):
+            self.assertTrue(trakt_auth.start()[0])
+            self.assertTrue(self._wait_for_result()["ok"])
+            status = trakt_auth.status()
+        self.assertEqual(status["state"], "connected")
+        self.assertIsNone(status["pending"])
+        self.assertEqual(trakt_auth.load_tokens()["access_token"], "new-a")
+        # the row is the one trakt_discovery reads
+        import sqlite3
+        import trakt_discovery
+        conn = sqlite3.connect(os.environ["DB_PATH"])
+        self.addCleanup(conn.close)
+        self.assertEqual(trakt_discovery.load_tokens(conn)["refresh_token"], "new-r")
+
+    def test_pending_code_is_reported_then_denied(self):
+        code = _Resp(200, {"device_code": "dev", "user_code": "WXYZ9876", "interval": 0,
+                           "verification_url": "https://trakt.tv/activate", "expires_in": 600})
+        gate = threading.Event()
+
+        def post(url, json=None, timeout=None):
+            if url.endswith("/oauth/device/code"):
+                return code
+            gate.wait(5)
+            return _Resp(418)
+
+        with patch.object(trakt_auth.requests, "post", side_effect=post), \
+                patch.object(trakt_auth.time, "sleep"):
+            trakt_auth.start()
+            pending = trakt_auth.status()["pending"]
+            self.assertEqual(pending["user_code"], "WXYZ9876")
+            self.assertNotIn("device_code", pending)
+            gate.set()
+            result = self._wait_for_result()
+        self.assertFalse(result["ok"])
+        self.assertIsNone(trakt_auth.load_tokens())
+
+    def test_bad_client_id_is_explained(self):
+        with patch.object(trakt_auth.requests, "post", return_value=_Resp(403)):
+            ok, message = trakt_auth.start()
+        self.assertFalse(ok)
+        self.assertIn("client ID", message)
 
 
 if __name__ == "__main__":

@@ -329,6 +329,7 @@ Then open `http://<server-ip>:9292` and log in with any username and that passwo
 - Settings saved in the GUI are stored in `gui_settings.json` next to the database (inside your data folder) and **take precedence over `.env`**. Each setting shows where its current value comes from (`From .env`, `Set here`, or the default), and anything set in the GUI can be reverted to its `.env` value with one click.
 - Poll and discovery runs read settings fresh every time, so most changes apply on the next run. Settings marked **Needs restart** (service URLs/keys, schedules, the webhook secret) are read by the long-running scheduler; the GUI shows a **Restart now** button after you save one. The restart happens inside the container — no `docker compose` needed.
 - API keys and passwords are write-only: the page shows whether one is set, never its value.
+- The **Trakt discovery** page shows whether Trakt is connected. If it has never been connected, or the sign-in expired or was revoked, press **Connect Trakt**: the page shows a short code to enter at trakt.tv/activate and updates itself once you approve it. This replaces `docker exec ... trakt_discovery.py auth`, and works straight after saving the client ID and secret — no restart.
 - **Test connections** runs the same checks as the [`validate`](#validate--check-every-integration) command against the saved settings.
 - `WEBHOOK_PORT`, `WEBUI_PORT`, `WEBUI_PASSWORD` and `DATA_DIR` are part of how the container is created (port and volume mappings), so they stay in `.env`.
 

@@ -29,6 +29,7 @@ const state = {
   pending: new Map(),   // KEY -> {reset: true} | {value: "..."}
   errors: {},
   flash: null,          // {kind, text} one-off message after an action
+  trakt: null,          // /api/trakt: connection state + any sign-in code in progress
 };
 
 async function api(path, body) {
@@ -72,7 +73,9 @@ function renderNav() {
       type: "button", class: "nav-item",
       "aria-current": !state.query && section.id === state.section ? "true" : null,
       onclick: () => { state.section = section.id; state.query = ""; $("search").value = ""; render(); window.scrollTo(0, 0); },
-    }, section.title, count ? h("span", { class: "nav-dot", title: "Unsaved changes" }, count) : null);
+    }, section.title,
+      count ? h("span", { class: "nav-dot", title: "Unsaved changes" }, count)
+        : section.id === "discovery" && traktNeedsAttention() ? h("span", { class: "nav-warn", title: "Trakt needs connecting" }, "!") : null);
   }));
 }
 
@@ -228,6 +231,102 @@ function fieldRow(field) {
   return row;
 }
 
+// ── Trakt connection panel ──────────────────────────────────────────────────
+// Lives at the top of the Trakt discovery section. It repaints itself from
+// /api/trakt (polling while a sign-in code is waiting) without re-rendering
+// the settings fields, so typing in a field is never interrupted.
+const traktPanel = h("section", { class: "card trakt", "aria-live": "polite" });
+let traktTimer = null;
+let traktError = "";
+
+const TRAKT_BAD = ["disconnected", "expired", "rejected", "unconfigured"];
+
+function traktNeedsAttention() {
+  if (!state.trakt || !state.config) return false;
+  const enabled = allFields().find((f) => f.key === "TRAKT_DISCOVERY_ENABLED");
+  const on = enabled && (enabled.value || enabled.default).toLowerCase() === "true";
+  return on && TRAKT_BAD.includes(state.trakt.state) && !state.trakt.pending;
+}
+
+function paintTrakt() {
+  const t = state.trakt;
+  if (!t) { traktPanel.replaceChildren(h("div", { class: "trakt-head" }, h("h2", {}, "Trakt account"), h("span", { class: "pill" }, "Checking…"))); return; }
+  const parts = [];
+  const pill = (cls, text) => h("span", { class: "pill " + cls }, text);
+  const head = (p) => h("div", { class: "trakt-head" }, h("h2", {}, "Trakt account"), p);
+  const connectBtn = (label, primary) => h("button", { type: "button", class: "btn" + (primary ? " primary" : ""), onclick: traktConnect }, label);
+
+  if (t.pending) {
+    const mins = Math.floor(t.pending.seconds_left / 60), secs = String(t.pending.seconds_left % 60).padStart(2, "0");
+    const url = t.pending.verification_url;
+    const link = /^https:\/\//.test(url) ? h("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, url.replace(/^https:\/\//, "")) : url;
+    parts.push(head(pill("wait", "Waiting for approval")),
+      h("ol", {},
+        h("li", {}, "Open ", link, " on any device and sign in to Trakt."),
+        h("li", {}, "Enter this code:", h("br"), h("span", { class: "trakt-code" }, t.pending.user_code)),
+        h("li", {}, "Approve the request. This page updates by itself.")),
+      h("p", {}, `The code expires in ${mins}:${secs}.`),
+      h("div", { class: "trakt-actions" }, h("button", { type: "button", class: "btn", onclick: traktCancel }, "Cancel")));
+  } else if (t.state === "unconfigured") {
+    parts.push(head(pill("", "Not set up")),
+      h("p", {}, "Create an app at trakt.tv/oauth/applications (use urn:ietf:wg:oauth:2.0:oob as the redirect URI), then enter its client ID and client secret below and save. A Connect button appears here once they're saved."));
+  } else if (t.state === "connected") {
+    const days = t.days_left;
+    parts.push(head(pill("ok", "Connected")),
+      h("p", {}, "The sign-in renews itself automatically. The current token is good for " +
+        (days >= 1 ? `${days} more day${days === 1 ? "" : "s"}` : "less than a day") + "."),
+      h("div", { class: "trakt-actions" }, connectBtn("Reconnect", false)));
+  } else {
+    const text = {
+      disconnected: ["Not connected", "Trakt hasn't been connected yet. Discovery can't run until it is."],
+      expired: ["Sign-in expired", "The Trakt sign-in has expired and couldn't renew itself. Discovery is paused until you reconnect."],
+      rejected: ["Sign-in rejected", "Trakt no longer accepts the saved sign-in (it may have been revoked on trakt.tv). Discovery is paused until you reconnect."],
+    }[t.state];
+    parts.push(head(pill("bad", text[0])), h("p", {}, text[1]),
+      h("div", { class: "trakt-actions" }, connectBtn(t.state === "disconnected" ? "Connect Trakt" : "Reconnect Trakt", true)));
+  }
+  if (traktError) parts.push(h("p", { class: "msg-err", role: "alert" }, traktError));
+  else if (t.result && !t.pending) parts.push(h("p", { class: t.result.ok ? "msg-ok" : "msg-err" }, t.result.message));
+  traktPanel.replaceChildren(...parts);
+}
+
+function traktUpdate(data) {
+  state.trakt = data;
+  paintTrakt();
+  renderNav();
+  clearTimeout(traktTimer);
+  if (data && data.pending) traktTimer = setTimeout(loadTrakt, 3000);
+}
+
+async function loadTrakt() {
+  try {
+    const res = await api("/api/trakt");
+    if (res.ok) { traktUpdate(res.data); return; }
+  } catch (e) { /* server restarting: try again below */ }
+  clearTimeout(traktTimer);
+  if (state.trakt && state.trakt.pending) traktTimer = setTimeout(loadTrakt, 3000);
+}
+
+async function traktConnect() {
+  if (state.pending.has("TRAKT_CLIENT_ID") || state.pending.has("TRAKT_CLIENT_SECRET")) {
+    traktError = "Save your changes to the client ID and secret first. Connecting uses the saved values.";
+    paintTrakt();
+    return;
+  }
+  traktError = "";
+  let res;
+  try { res = await api("/api/trakt/connect", {}); }
+  catch (e) { traktError = "Couldn't reach the server."; paintTrakt(); return; }
+  if (res.data && res.data.ok === false) traktError = res.data.message;
+  if (res.data && res.data.trakt) traktUpdate(res.data.trakt); else paintTrakt();
+}
+
+async function traktCancel() {
+  traktError = "";
+  try { const res = await api("/api/trakt/cancel", {}); if (res.data && res.data.trakt) traktUpdate(res.data.trakt); }
+  catch (e) { /* leave the panel as it is */ }
+}
+
 // ── Page ────────────────────────────────────────────────────────────────────
 function render() {
   renderNav();
@@ -260,6 +359,7 @@ function render() {
   const advanced = section.fields.filter((f) => f.advanced && !f.readonly);
   const locked = section.fields.filter((f) => f.readonly);
   const blocks = [h("div", { class: "card" }, main.map(fieldRow))];
+  if (section.id === "discovery") { blocks.unshift(traktPanel); paintTrakt(); }
   if (advanced.length) blocks.push(h("h2", { class: "group-title" }, "Advanced"), h("div", { class: "card" }, advanced.map(fieldRow)));
   if (locked.length) blocks.push(h("h2", { class: "group-title" }, "Set by the container"), h("div", { class: "card" }, locked.map(fieldRow)));
   host.replaceChildren(...blocks);
@@ -290,6 +390,7 @@ async function save() {
 
   if (res.ok) {
     state.config = res.data.config;
+    loadTrakt();
     state.pending.clear();
     state.errors = {};
     state.flash = state.config.restart_pending ? null
@@ -354,6 +455,7 @@ async function restart() {
         state.config = res.data;
         closeModal();
         state.flash = { kind: "ok", text: "Scheduler restarted. All saved settings are now active." };
+        loadTrakt();
         render();
         setTimeout(() => { state.flash = null; renderNotice(); }, 6000);
         return;
@@ -375,18 +477,5 @@ $("search").addEventListener("input", (e) => { state.query = e.target.value; if 
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("modal-close").hidden) closeModal(); });
 window.addEventListener("beforeunload", (e) => { if (state.pending.size) { e.preventDefault(); e.returnValue = ""; } });
 
-// Theme: a per-browser preference, applied before the first render.
-function applyTheme(name) {
-  if (name) document.documentElement.dataset.theme = name;
-  else delete document.documentElement.dataset.theme;
-}
-let savedTheme = "";
-try { savedTheme = localStorage.getItem("cascade-theme") || ""; } catch (e) { /* storage blocked */ }
-applyTheme(savedTheme);
-$("theme").value = savedTheme;
-$("theme").addEventListener("change", (e) => {
-  applyTheme(e.target.value);
-  try { localStorage.setItem("cascade-theme", e.target.value); } catch (err) { /* storage blocked */ }
-});
 
-load();
+load().then(loadTrakt);

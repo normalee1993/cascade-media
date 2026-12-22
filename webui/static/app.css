@@ -1,40 +1,28 @@
+/* Colours are the Dracula palette (draculatheme.com), the same one theme.park
+   ships for Sonarr/Radarr, so the GUI sits naturally next to a themed *arr stack. */
 :root {
-  --bg: #0b1219;
-  --panel: #111c27;
-  --panel-2: #16232f;
-  --line: #213142;
-  --text: #e6edf3;
-  --muted: #8d9db1;
-  --accent: #3b82f6;
-  --accent-soft: #60a5fa;
-  --accent-wash: rgba(59, 130, 246, 0.14);
-  --ok: #34d399;
-  --warn: #fbbf24;
-  --warn-wash: rgba(251, 191, 36, 0.12);
-  --err: #f87171;
-  --err-wash: rgba(248, 113, 113, 0.12);
-  --radius: 10px;
+  --bg: #282a36;
+  --panel: #21222c;
+  --panel-2: #343746;
+  --line: #44475a;
+  --text: #f8f8f2;
+  --muted: #9ea8c7;
+  --purple: #bd93f9;
+  --pink: #ff79c6;
+  --cyan: #8be9fd;
+  --orange: #ffb86c;
+  --accent: var(--purple);
+  --accent-soft: var(--pink);
+  --accent-wash: rgba(189, 147, 249, 0.16);
+  --on-accent: #282a36;
+  --ok: #50fa7b;
+  --warn: #f1fa8c;
+  --warn-wash: rgba(241, 250, 140, 0.08);
+  --err: #ff5555;
+  --err-wash: rgba(255, 85, 85, 0.1);
+  --radius: 8px;
   --mono: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
   color-scheme: dark;
-}
-@media (prefers-color-scheme: light) {
-  :root {
-    --bg: #f3f6fa;
-    --panel: #ffffff;
-    --panel-2: #f3f6fa;
-    --line: #d9e1ea;
-    --text: #122033;
-    --muted: #5a6b80;
-    --accent: #2563eb;
-    --accent-soft: #2563eb;
-    --accent-wash: rgba(37, 99, 235, 0.09);
-    --ok: #047857;
-    --warn: #92600a;
-    --warn-wash: rgba(217, 149, 20, 0.14);
-    --err: #b91c1c;
-    --err-wash: rgba(185, 28, 28, 0.08);
-    color-scheme: light;
-  }
 }
 
 * { box-sizing: border-box; }
@@ -72,7 +60,7 @@ body {
 .nav-item[aria-current="true"] { background: var(--accent-wash); color: var(--text); font-weight: 600; }
 .nav-dot {
   min-width: 20px; padding: 0 6px; border-radius: 10px;
-  background: var(--accent); color: #fff; font-size: 12px; font-weight: 600; text-align: center;
+  background: var(--accent); color: var(--on-accent); font-size: 12px; font-weight: 600; text-align: center;
 }
 .side-actions { display: flex; flex-direction: column; gap: 8px; }
 
@@ -83,7 +71,7 @@ body {
 }
 .btn:hover { border-color: var(--accent-soft); }
 .btn:disabled { opacity: 0.55; cursor: default; }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .btn.primary:hover { filter: brightness(1.08); }
 .btn.small { padding: 3px 9px; font-size: 13px; font-weight: 500; }
 :focus-visible { outline: 2px solid var(--accent-soft); outline-offset: 2px; }
@@ -100,7 +88,7 @@ input.invalid { border-color: var(--err); }
 /* ── Main ────────────────────────────────────────────────── */
 .main { padding: 30px 36px 110px; max-width: 980px; width: 100%; }
 .top { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; margin-bottom: 20px; }
-.top h1 { margin: 0 0 4px; font-size: 24px; letter-spacing: -0.02em; text-wrap: balance; }
+.top h1 { color: var(--purple); margin: 0 0 4px; font-size: 24px; letter-spacing: -0.02em; text-wrap: balance; }
 .intro { margin: 0; color: var(--muted); max-width: 60ch; }
 #search { width: 240px; flex-shrink: 0; }
 
@@ -122,7 +110,7 @@ input.invalid { border-color: var(--err); }
 .field:first-child { border-top: 0; }
 .field.changed { box-shadow: inset 3px 0 0 var(--accent); }
 .field-label { font-weight: 600; }
-.field-key { font-family: var(--mono); font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.field-key { font-family: var(--mono); font-size: 12px; color: var(--cyan); overflow-wrap: anywhere; }
 .field-help { margin: 5px 0 0; color: var(--muted); font-size: 13.5px; }
 .field-control { min-width: 0; }
 .field-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 7px; font-size: 13px; color: var(--muted); }
@@ -130,7 +118,7 @@ input.invalid { border-color: var(--err); }
 
 .tag { padding: 1px 8px; border-radius: 20px; border: 1px solid var(--line); font-size: 12px; white-space: nowrap; }
 .tag.gui { border-color: var(--accent-soft); color: var(--accent-soft); }
-.tag.restart { border-color: var(--warn); color: var(--warn); }
+.tag.restart { border-color: var(--orange); color: var(--orange); }
 .link { padding: 0; border: 0; background: none; color: var(--accent-soft); font: inherit; font-size: 13px; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 
 .secret-row { display: flex; gap: 8px; }
@@ -149,7 +137,7 @@ input.invalid { border-color: var(--err); }
 .switch input { position: absolute; opacity: 0; width: 0; height: 0; }
 .switch .track { position: relative; width: 42px; height: 24px; border-radius: 12px; background: var(--line); transition: background 0.15s; }
 .switch .track::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; transition: transform 0.15s; box-shadow: 0 1px 2px rgba(0,0,0,0.3); }
-.switch input:checked + .track { background: var(--accent); }
+.switch input:checked + .track { background: var(--ok); }
 .switch input:checked + .track::after { transform: translateX(18px); }
 .switch input:focus-visible + .track { outline: 2px solid var(--accent-soft); outline-offset: 2px; }
 .switch .state { color: var(--muted); font-size: 14px; }
@@ -193,3 +181,24 @@ pre.output .fail { color: var(--err); }
   #search { width: 100%; }
   .field { grid-template-columns: minmax(0, 1fr); padding: 14px; }
 }
+
+/* ── Trakt connection panel ──────────────────────────────── */
+.trakt { padding: 16px 18px; margin-bottom: 18px; }
+.trakt-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.trakt-head h2 { margin: 0; font-size: 16px; }
+.trakt p { margin: 10px 0 0; color: var(--muted); max-width: 62ch; }
+.trakt .trakt-actions { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
+.pill { padding: 2px 11px; border-radius: 20px; border: 1px solid var(--line); font-size: 13px; font-weight: 600; white-space: nowrap; }
+.pill.ok { border-color: var(--ok); color: var(--ok); }
+.pill.bad { border-color: var(--err); color: var(--err); }
+.pill.wait { border-color: var(--orange); color: var(--orange); }
+.trakt ol { margin: 12px 0 0; padding-left: 22px; color: var(--text); }
+.trakt ol li { margin-top: 6px; }
+.trakt a { color: var(--cyan); }
+.trakt-code {
+  display: inline-block; margin-top: 8px; padding: 8px 18px; border: 1px dashed var(--purple); border-radius: var(--radius);
+  background: var(--bg); color: var(--ok); font: 700 32px/1.2 var(--mono); letter-spacing: 0.18em; user-select: all;
+}
+.trakt .msg-ok { color: var(--ok); }
+.trakt .msg-err { color: var(--err); }
+.nav-warn { min-width: 20px; padding: 0 6px; border-radius: 10px; background: var(--err); color: #fff; font-size: 12px; font-weight: 700; text-align: center; }
