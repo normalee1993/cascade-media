@@ -23,6 +23,8 @@ verify-database.sh
 # Internal documentation (not for public repo)
 CLAUDE.md
 STATUS.md
+project_backlog.md
+AGENTS.md
 
 # Claude Code settings
 .claude/
