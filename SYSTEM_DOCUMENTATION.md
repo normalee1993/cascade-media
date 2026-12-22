@@ -15,12 +15,13 @@
 6. [media_automation.py - Core TV Automation](#media_automationpy---core-tv-automation)
 7. [trakt_discovery.py - Content Discovery Engine](#trakt_discoverypy---content-discovery-engine)
 8. [favorites.py - Favorites Job](#favoritespy---favorites-job)
-9. [Environment Variables - Complete Reference](#environment-variables---complete-reference)
-10. [Database Schema](#database-schema)
-11. [API Integrations](#api-integrations)
-12. [Execution Flows](#execution-flows)
-13. [Filter Pipeline](#filter-pipeline)
-14. [Docker and Deployment](#docker-and-deployment)
+9. [webui/ - Settings Web GUI](#webui---settings-web-gui)
+10. [Environment Variables - Complete Reference](#environment-variables---complete-reference)
+11. [Database Schema](#database-schema)
+12. [API Integrations](#api-integrations)
+13. [Execution Flows](#execution-flows)
+14. [Filter Pipeline](#filter-pipeline)
+15. [Docker and Deployment](#docker-and-deployment)
 
 ---
 
@@ -135,6 +136,11 @@ SCHEDULER (scheduler.py) orchestrates everything:
 | `taste_profile.py` | ~640 | Statistical taste profile for AI discovery (v1.10.0) - Trakt/TMDB/Jellyfin stats rendered into the prompt |
 | `favorites.py` | ~690 | Favorites job (v1.12.0) - Jellyfin hearts -> Radarr profile upgrade + tag, Sonarr tag, SABnzbd priority |
 | `security_utils.py` | ~150 | Shared helpers (v1.11.0) - log/exception redaction, Retry-After clamp, safe logging, prompt sanitizing, private file writes |
+| `webui/overlay.py` | ~130 | GUI settings overlay (v1.13.0) - layers `gui_settings.json` over the container environment; called first by every entrypoint |
+| `webui/schema.py` | ~330 | Catalogue of every setting the GUI edits (type, default, help, restart flag). **Must change with `.env.example`** |
+| `webui/server.py` | ~340 | Password-protected GUI HTTP server + JSON API (thread of the scheduler) |
+| `webui/trakt_auth.py` | ~230 | Trakt connection status + device-code sign-in for the GUI |
+| `webui/static/` | - | The page: `index.html`, `app.js`, `app.css` (Dracula palette), `logo.svg` |
 | `requirements.txt` | ~25 | Hash-pinned Python dependencies used by the Dockerfile and CI |
 | `docker-compose.yml` | ~50 | Docker Compose service definition (read-only, capabilities dropped) |
 | `Dockerfile` | ~45 | Container build (digest-pinned python:3.11-slim + hash-pinned deps; `/app` root-owned) |
@@ -144,7 +150,7 @@ SCHEDULER (scheduler.py) orchestrates everything:
 | `.github/dependabot.yml` | ~25 | Weekly update PRs for actions, the base image and pip |
 | `templates/cascade-media.xml` | ~205 | Unraid Community Applications template |
 | `README.md` | ~580 | User documentation |
-| `logo.svg` | 1 | 100x100 SVG icon |
+| `logo.svg` / `logo.png` | - | Icon. Unraid needs the PNG (it caches icons as `.png` and cannot show an SVG) |
 | `LICENSE` | 21 | MIT License |
 | `data/media_automation.db` | - | SQLite database (9 tables, WAL mode) |
 
@@ -472,7 +478,48 @@ Profile names and the tag are resolved by name on use (case- and whitespace-inse
 
 ---
 
+## webui/ - Settings Web GUI
+
+### Purpose
+A browser page (v1.13.0) for viewing and changing every setting in `.env.example`, connecting Trakt, testing connections and restarting the scheduler. Stdlib only; runs as a daemon thread inside the scheduler process. Off unless `WEBUI_PASSWORD` is set.
+
+### How settings are stored and applied
+- Saved settings go to `gui_settings.json` next to the SQLite DB (`/data`, mode 660, written atomically). The container's `.env` is never modified.
+- `webui.overlay.apply()` is the first thing `scheduler.py`, `media_automation.py` and `trakt_discovery.py` do: it layers the file over `os.environ` before any configuration is read. **GUI values win over `.env`.** A missing or corrupt file is ignored (never blocks startup).
+- Poll, webhook, discovery and `docker exec` runs are fresh processes, so they pick up saved settings on their next run. Settings read by the long-running scheduler process (its schedule, the in-process playback monitor and favorites job, service URLs/keys, `WEBHOOK_SECRET`) carry `restart=True` in the schema and apply after **Restart scheduler**.
+- Restart = graceful shutdown (same path as SIGTERM) followed by `os.execv` of `scheduler.py`. It keeps PID 1, so it works with any container restart policy and never needs `docker compose`.
+- Protected keys are never taken from the GUI file: `WEBUI_PASSWORD`, `WEBUI_PORT`, `WEBUI_ENABLED`, `WEBHOOK_PORT`, `DATA_DIR`, `DB_PATH`, `CONFIG_OVERRIDES_PATH`.
+
+### HTTP API (all behind HTTP Basic auth; any username, password = `WEBUI_PASSWORD`)
+| Route | Purpose |
+|---|---|
+| `GET /` , `/app.js`, `/app.css`, `/logo.svg` | The page |
+| `GET /api/config` | Every setting: value, source (`default` / `env` / `gui`), metadata. Secrets are reported as set/not set, never returned |
+| `POST /api/config` | `{"set": {KEY: value}, "reset": [KEY]}` — validated as a whole; nothing is written if any value is invalid |
+| `POST /api/validate` | Runs `trakt_discovery.py validate` and returns its output |
+| `POST /api/restart` | Restarts the scheduler in place |
+| `GET /api/trakt` | Trakt state: `unconfigured` / `disconnected` / `expired` / `rejected` / `connected`, plus a pending sign-in code |
+| `POST /api/trakt/connect`, `/api/trakt/cancel` | Start / abandon a Trakt device-code sign-in |
+
+### Security
+- No password, no GUI. Failed logins are delayed and logged.
+- State-changing requests need the `X-Cascade-Request: 1` header and a same-origin `Origin` (CSRF protection against a site riding the browser's saved Basic-auth login).
+- Strict `Content-Security-Policy: default-src 'self'`; the page loads nothing from the internet and builds all DOM with `textContent`.
+- Plain HTTP, like the webhook listener: LAN or reverse proxy only.
+
+### Trakt sign-in
+`webui/trakt_auth.py` is standalone (it does not import `trakt_discovery`, whose client ID/secret are frozen at import) so a first-time setup can save the credentials and connect without a restart. It writes the same `trakt_tokens` row as `trakt_discovery.save_tokens()`. A reconnect replaces the row only on success, so cancelling leaves the existing sign-in intact.
+
+### Keeping the GUI in sync with `.env.example` — CRITICAL RULE
+`webui/schema.py` is the GUI's only list of settings. **Any change to `.env.example` (variable added, removed, renamed; default, allowed values or meaning changed) must change `webui/schema.py` in the same pull request.** `tests/test_webui.py::SchemaSyncTest` enforces the names in both directions in CI; defaults, help text and the `restart` flag are reviewed by hand.
+
+---
+
 ## Environment Variables - Complete Reference
+
+> **Critical rule:** every variable here and in `.env.example` must also be a field in `webui/schema.py`, changed in the same pull request. See [webui/ - Settings Web GUI](#webui---settings-web-gui).
+>
+> Web GUI variables (v1.13.0): `WEBUI_PASSWORD` (unset = GUI off; only settable in `.env`) and `WEBUI_PORT` (default `9292`, part of the container's port mapping).
 
 ### Format Examples
 
@@ -716,7 +763,8 @@ Daily -> trakt_discovery.py discover
 ### Compose
 - Image: `ghcr.io/normalee1993/cascade-media:latest`
 - Restart: `unless-stopped`
-- Port: `${WEBHOOK_PORT:-9191}`
+- Ports: `${WEBHOOK_PORT:-9191}` (webhook), `${WEBUI_PORT:-9292}` (settings GUI, only listens when `WEBUI_PASSWORD` is set)
+- Labels: `net.unraid.docker.icon` (PNG logo) and `net.unraid.docker.webui` (Unraid Docker-tab WebUI link)
 - Volume: `./data:/data`
 
 ### CI/CD (GitHub Actions)

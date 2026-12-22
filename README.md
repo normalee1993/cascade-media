@@ -312,9 +312,50 @@ Fill in your actual values for the API keys and service URLs.
 docker compose pull && docker compose up -d
 ```
 
+## Web GUI
+
+Every setting in `.env.example` can be viewed and changed from a browser instead of editing `.env`.
+
+**Turn it on:** set a password in `.env` and recreate the container (the GUI can change API keys, so it never runs without one):
+
+```bash
+WEBUI_PASSWORD=<long random string>   # e.g. from: openssl rand -hex 16
+```
+
+Then open `http://<server-ip>:9292` and log in with any username and that password. On Unraid the container's icon menu in the Docker tab gets a **WebUI** entry that opens it.
+
+**How saved settings work**
+
+- Settings saved in the GUI are stored in `gui_settings.json` next to the database (inside your data folder) and **take precedence over `.env`**. Each setting shows where its current value comes from (`From .env`, `Set here`, or the default), and anything set in the GUI can be reverted to its `.env` value with one click.
+- Poll and discovery runs read settings fresh every time, so most changes apply on the next run. Settings marked **Needs restart** (service URLs/keys, schedules, the webhook secret) are read by the long-running scheduler; the GUI shows a **Restart now** button after you save one. The restart happens inside the container — no `docker compose` needed.
+- API keys and passwords are write-only: the page shows whether one is set, never its value.
+- The **Trakt discovery** page shows whether Trakt is connected. If it has never been connected, or the sign-in expired or was revoked, press **Connect Trakt**: the page shows a short code to enter at trakt.tv/activate and updates itself once you approve it. This replaces `docker exec ... trakt_discovery.py auth`, and works straight after saving the client ID and secret — no restart.
+- **Test connections** runs the same checks as the [`validate`](#validate--check-every-integration) command against the saved settings.
+- `WEBHOOK_PORT`, `WEBUI_PORT`, `WEBUI_PASSWORD` and `DATA_DIR` are part of how the container is created (port and volume mappings), so they stay in `.env`.
+
+The GUI speaks plain HTTP, like the webhook listener: keep it on your LAN, or put it behind your reverse proxy if you want it reachable elsewhere.
+
+### Unraid: icon, WebUI link and Compose Manager
+
+`docker-compose.yml` carries the labels Unraid's Docker tab reads: `net.unraid.docker.icon` (the logo) and `net.unraid.docker.webui` (the WebUI menu entry). Unraid caches the icon the first time it sees a container; if an old or blank icon sticks after updating, remove the cached copies and reload the Docker tab:
+
+```bash
+rm -f /var/lib/docker/unraid/images/cascade-media-icon.png /usr/local/emhttp/state/plugins/dynamix.docker.manager/images/cascade-media-icon.png
+```
+
+To manage the stack from the **Compose Manager** plugin (Compose Up / Down / Update buttons on the Docker tab) instead of the command line, register the existing folder once:
+
+1. Stop the copy that was started from the command line: `docker compose down` in the folder that holds `docker-compose.yml` (your data folder is untouched).
+2. Docker tab → **Add New Stack** → name it `cascade-media` → open **Advanced** and set the stack directory to that same folder (e.g. `/mnt/user/appdata/media-automation`) → **OK**. This makes the plugin use the `docker-compose.yml` and `.env` already there rather than a new copy on the flash drive.
+3. Press **Compose Up** on the new stack, and switch **Auto Start** on.
+
+---
+
 ## Environment Variables
 
-All configuration is done via the `.env` file. See `.env.example` for a template.
+All configuration is done via the `.env` file (see `.env.example` for a template), and every setting below can also be changed from the [Web GUI](#web-gui).
+
+> **Maintainers — critical rule:** `.env.example` and the Web GUI change together. A pull request that adds, removes or renames a variable, or changes its default, allowed values or meaning, must update `webui/schema.py` in the same pull request (along with this table, `SYSTEM_DOCUMENTATION.md` and `templates/cascade-media.xml`). `tests/test_webui.py` fails CI when the variable names in the two drift apart; defaults and help text are not machine-checked, so review those by hand.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
@@ -389,6 +430,23 @@ All configuration is done via the `.env` file. See `.env.example` for a template
 | `AI_TIMEOUT_SECONDS` | `300` | Max wait for the Gemini call. Pair with `TRAKT_SCRIPT_TIMEOUT` ≥ this + 120 |
 | `AI_MIN_RATING` | `TRAKT_MIN_RATING` | AI-source-only rating floor (lower to admit newer titles) |
 | `AI_MIN_VOTES` | `TRAKT_MIN_VOTES` | AI-source-only vote floor (lower for brand-new titles with few Trakt votes) |
+| `AI_PROFILE` | `false` | Add a locally computed statistical taste profile to the AI prompt (see [AI-Powered Discovery](#ai-powered-discovery-gemini)) |
+| `AI_PROFILE_JELLYFIN_USER` | | Jellyfin display name or GUID whose play state feeds the profile's binge/favourite signals. Unset = Trakt + TMDB signals only |
+| `AI_PROFILE_HALF_LIFE_DAYS` | `90` | Recency half-life for the taste profile: a watch this many days ago counts half as much as one today |
+| `SABNZBD_QUEUE_WAIT_SECONDS` | `120` | How long to wait for a grabbed episode to appear in SABnzbd's queue before giving up on prioritising it |
+| `SCRIPT_TIMEOUT_MINUTES` | `30` | A poll or webhook run is stopped after this many minutes |
+| `TRAKT_SCRIPT_TIMEOUT` | `300` | A discovery run is stopped after this many seconds. With AI discovery, keep it ≥ `AI_TIMEOUT_SECONDS` + 120 |
+| `ALERT_WEBHOOK_URL` | | Discord / Slack / ntfy.sh webhook that receives alerts |
+| `ALERT_EMAIL_TO` | | Address that receives alert emails |
+| `ALERT_EMAIL_FROM` | | From address for alert emails |
+| `ALERT_EMAIL_SUBJECT_PREFIX` | `[Cascade Media Alert]` | Subject prefix for alert emails (handy for mail filters) |
+| `SMTP_HOST` | | SMTP server for alert emails |
+| `SMTP_PORT` | `587` | SMTP port |
+| `SMTP_USER` | | SMTP username |
+| `SMTP_PASS` | | SMTP password (for Gmail, an App Password) |
+| `SMTP_USE_TLS` | `true` | Use STARTTLS for SMTP |
+| `WEBUI_PASSWORD` | *(GUI off when unset)* | Password for the [Web GUI](#web-gui) (any username). Only settable in `.env` |
+| `WEBUI_PORT` | `9292` | Port the Web GUI listens on (part of the container's port mapping) |
 | `FAVORITES_ENABLED` | `false` | Turn on the [favorites job](#favorites-heart-a-title-to-protect-it-and-upgrade-a-movie). Needs `RADARR_URL`/`RADARR_API_KEY`. |
 | `FAVORITES_DRY_RUN` | `true` | With the job enabled, only log what it would do — no Radarr/Sonarr/SABnzbd change, no database write. Set `false` to go live. The global `DRY_RUN=true` also forces a dry run. |
 | `FAVORITES_FROM_PROFILE` | | Radarr quality profile **name** a hearted movie must be on to be upgraded. Required when the job is enabled. |

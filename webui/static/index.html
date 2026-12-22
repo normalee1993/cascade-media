@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cascade Media</title>
+<link rel="icon" href="logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="shell">
+  <aside class="side">
+    <div class="brand">
+      <img src="logo.svg" alt="" width="36" height="36">
+      <div>
+        <div class="brand-name">Cascade Media</div>
+        <div class="brand-sub">Settings</div>
+      </div>
+    </div>
+    <nav id="nav" aria-label="Settings sections"></nav>
+    <div class="side-actions">
+      <button type="button" class="btn" id="btn-test">Test connections</button>
+      <button type="button" class="btn" id="btn-restart">Restart scheduler</button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="top">
+      <div>
+        <h1 id="section-title">Loading…</h1>
+        <p id="section-intro" class="intro"></p>
+      </div>
+      <input type="search" id="search" placeholder="Search all settings" aria-label="Search all settings" autocomplete="off">
+    </header>
+    <div id="notice" class="notice" hidden></div>
+    <div id="fields"></div>
+  </main>
+</div>
+
+<div class="savebar" id="savebar" hidden>
+  <span id="savebar-text"></span>
+  <span class="savebar-actions">
+    <button type="button" class="btn" id="btn-discard">Discard</button>
+    <button type="button" class="btn primary" id="btn-save">Save changes</button>
+  </span>
+</div>
+
+<div class="modal" id="modal" hidden>
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <h2 id="modal-title"></h2>
+    <div id="modal-body"></div>
+    <div class="modal-actions"><button type="button" class="btn" id="modal-close">Close</button></div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

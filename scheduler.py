@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Scheduler with webhook support for media automation."""
 
+# GUI-saved settings (webui/) are layered over the container's environment
+# here, BEFORE anything below reads configuration. No-op when none are saved.
+from webui import overlay as _config_overlay
+_config_overlay.apply()
+
 import base64
 import hmac
 import time
@@ -28,6 +33,7 @@ from security_utils import safe_log
 # and the loop/error boundary. The dependency is one-directional: scheduler
 # imports media_automation, media_automation MUST NEVER import scheduler.
 import media_automation
+from webui import server as webui_server
 # The favorites job rides on the playback loop (same thread, conn and session).
 import favorites
 
@@ -840,6 +846,9 @@ def main():
         )
         webhook_thread.start()
 
+    # Settings GUI (optional; only when WEBUI_PASSWORD is set). Never raises.
+    webui_server.start()
+
     # Start playback check loop in background, plus its stall watchdog
     _start_playback_thread()
     threading.Thread(target=playback_watchdog_loop, daemon=True, name="playback-watchdog").start()
@@ -878,3 +887,5 @@ def main():
 
 if __name__ == "__main__":
     main()
+    # "Restart scheduler" in the GUI: main() has shut down cleanly, start afresh.
+    webui_server.exec_restart_if_requested()

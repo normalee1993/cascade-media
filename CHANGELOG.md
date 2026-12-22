@@ -4,6 +4,37 @@ All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.13.0] - 2026-12-21
+
+### Added
+- **Settings web GUI** (new `webui/` package, off by default). Set `WEBUI_PASSWORD` in `.env`, recreate the container, and open `http://<server>:9292` (any username, that password). See the README's [Web GUI](./README.md#web-gui) section.
+  - **Every setting in `.env.example` is editable**, grouped into nine sections with search, validation before anything is written, and suggestion chips for list settings (Trakt lists, genres, content ratings, networks, providers).
+  - **GUI values take precedence over `.env`.** They are stored in `gui_settings.json` in the data folder; `.env` itself is never modified. Each setting shows where its value comes from (default / `.env` / set in the GUI) and can be reverted to its `.env` value.
+  - **Most changes apply on the next poll or discovery run.** Settings the long-running scheduler reads are marked "Needs restart", and a **Restart scheduler** button applies them in about five seconds from inside the container (no `docker compose`).
+  - **Trakt connection panel** on the Trakt discovery page: shows whether Trakt is not set up, not connected, expired, rejected or connected, and runs the device-code sign-in in the browser (replaces `docker exec ... trakt_discovery.py auth`). Works straight after saving the client ID and secret, with no restart. Cancelling a reconnect leaves the existing sign-in intact.
+  - **Test connections** runs the existing `validate` checks against the saved settings.
+  - API keys and passwords are write-only: the page shows whether one is set, never its value.
+- **`WEBUI_PASSWORD`** (unset = GUI off) and **`WEBUI_PORT`** (default `9292`). Both live only in `.env` / the Unraid template; the GUI cannot change them.
+- **Unraid:** `logo.png`, and a `net.unraid.docker.webui` label so the Docker tab's icon menu gets a WebUI entry. The Unraid template gains a Web GUI port and password.
+
+### Changed
+- **Unraid icon now points at `logo.png`** instead of `logo.svg` (compose label and template). Unraid caches container icons as `.png` and cannot display an SVG, which is why no icon appeared before. If a blank icon sticks after updating, delete the cached copies (command in the README).
+- `docker-compose.yml` publishes port `9292` alongside `9191`.
+- README: the environment-variable table gained the 15 variables it was missing (`AI_PROFILE*`, `ALERT_*`, `SMTP_*`, `SABNZBD_QUEUE_WAIT_SECONDS`, `SCRIPT_TIMEOUT_MINUTES`, `TRAKT_SCRIPT_TIMEOUT`).
+
+### Security
+- The GUI never runs without a password. State-changing requests require a custom header and a same-origin `Origin` (CSRF), failed logins are delayed and logged, and the page is served with `Content-Security-Policy: default-src 'self'`. It speaks plain HTTP like the webhook listener — keep it on your LAN or behind a reverse proxy.
+- `gui_settings.json` is written owner+group only (it can hold API keys). `WEBUI_PASSWORD`, the ports, `DATA_DIR` and `DB_PATH` can never be overridden from it.
+
+### Upgrade notes
+- `docker-compose.yml` changed (new port and labels), so `./update.sh` will stop and show the diff; re-run it with `--yes`.
+- Nothing changes until you set `WEBUI_PASSWORD`. Existing `.env` files keep working as they are.
+- Port `9292` must be free on the host, or set `WEBUI_PORT` to another port.
+
+### Notes
+- SemVer: MINOR (new feature, new optional variables, no breaking change). 405 unit tests.
+- **Maintainer rule introduced with this release:** `.env.example` and `webui/schema.py` change in the same pull request. `tests/test_webui.py` fails CI when their variable names drift in either direction.
+
 ## [v1.12.1] - 2026-12-20
 
 ### Changed
@@ -368,6 +399,7 @@ Initial public release.
 - **Docker image** published to GHCR (`ghcr.io/normalee1993/cascade-media`).
 - **Unraid Community Applications template** in `templates/cascade-media.xml`.
 
+[v1.13.0]: https://github.com/normalee1993/cascade-media/releases/tag/v1.13.0
 [v1.12.1]: https://github.com/normalee1993/cascade-media/releases/tag/v1.12.1
 [v1.12.0]: https://github.com/normalee1993/cascade-media/releases/tag/v1.12.0
 [v1.11.1]: https://github.com/normalee1993/cascade-media/releases/tag/v1.11.1
