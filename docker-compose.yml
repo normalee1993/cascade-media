@@ -51,4 +51,5 @@ services:
       # The icon must be a PNG — Unraid caches icons as .png and cannot show an SVG.
       net.unraid.docker.icon: "https://cdn.jsdelivr.net/gh/normalee1993/cascade-media@main/logo.png"
       net.unraid.docker.webui: "http://[IP]:[PORT:${WEBUI_PORT:-9292}]/"
-      net.unraid.docker.managed: "true"
+      # "composeman" is the value Unraid's Compose Manager plugin uses for the stacks it runs.
+      net.unraid.docker.managed: "composeman"
