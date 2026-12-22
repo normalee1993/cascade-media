@@ -4,6 +4,11 @@ All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- **`docker-compose.yml` only (no new image):** the `net.unraid.docker.managed` label is now `composeman` instead of `true`, the value Unraid's Compose Manager plugin uses for its own stacks. Part of getting the container's icon and WebUI link to show on Unraid's Docker tab.
+
 ## [v1.13.0] - 2026-12-21
 
 ### Added
