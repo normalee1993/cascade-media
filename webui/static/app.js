@@ -375,4 +375,18 @@ $("search").addEventListener("input", (e) => { state.query = e.target.value; if 
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("modal-close").hidden) closeModal(); });
 window.addEventListener("beforeunload", (e) => { if (state.pending.size) { e.preventDefault(); e.returnValue = ""; } });
 
+// Theme: a per-browser preference, applied before the first render.
+function applyTheme(name) {
+  if (name) document.documentElement.dataset.theme = name;
+  else delete document.documentElement.dataset.theme;
+}
+let savedTheme = "";
+try { savedTheme = localStorage.getItem("cascade-theme") || ""; } catch (e) { /* storage blocked */ }
+applyTheme(savedTheme);
+$("theme").value = savedTheme;
+$("theme").addEventListener("change", (e) => {
+  applyTheme(e.target.value);
+  try { localStorage.setItem("cascade-theme", e.target.value); } catch (err) { /* storage blocked */ }
+});
+
 load();

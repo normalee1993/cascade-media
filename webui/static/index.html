@@ -6,6 +6,7 @@
 <title>Cascade Media</title>
 <link rel="icon" href="logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="themes.css">
 </head>
 <body>
 <div class="shell">
@@ -18,6 +19,17 @@
       </div>
     </div>
     <nav id="nav" aria-label="Settings sections"></nav>
+    <label class="theme-pick">Theme
+      <select id="theme">
+        <option value="">Cascade (original)</option>
+        <option value="marquee">Marquee</option>
+        <option value="videostore">Video Store</option>
+        <option value="crt">CRT Terminal</option>
+        <option value="synthwave">Synthwave</option>
+        <option value="teletext">Teletext</option>
+        <option value="dracula">Dracula</option>
+      </select>
+    </label>
     <div class="side-actions">
       <button type="button" class="btn" id="btn-test">Test connections</button>
       <button type="button" class="btn" id="btn-restart">Restart scheduler</button>

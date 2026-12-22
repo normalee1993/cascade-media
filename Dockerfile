@@ -21,6 +21,7 @@ COPY trakt_discovery.py /app/
 COPY taste_profile.py /app/
 # Web GUI package (settings overlay + server + static page assets)
 COPY webui/ /app/webui/
+COPY favorites.py /app/
 
 # Byte-compile at build time so the read-only /app never needs __pycache__
 # writes at runtime.

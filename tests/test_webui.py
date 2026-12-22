@@ -178,7 +178,7 @@ class ServerTest(_Isolated):
         self.assertEqual(self.request("/api/config", body={"set": {}}, password="wrong")[0], 401)
 
     def test_serves_page_and_assets(self):
-        for path in ("/", "/app.js", "/app.css", "/logo.svg"):
+        for path in ("/", "/app.js", "/app.css", "/themes.css", "/logo.svg"):
             status, body = self.request(path)
             self.assertEqual(status, 200, path)
             self.assertTrue(body)

@@ -200,10 +200,32 @@
   <!-- OPTIONAL INTEGRATIONS                                           -->
   <!-- ═══════════════════════════════════════════════════════════════ -->
 
-  <Config Name="Radarr URL" Target="RADARR_URL" Default="" Mode="" Description="Optional. Enables matched-by-ID auto-import for movies (e.g. http://radarr:7878)." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="Radarr URL" Target="RADARR_URL" Default="" Mode="" Description="Optional. Enables matched-by-ID auto-import for movies and the favorites job (e.g. http://radarr:7878)." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
 
   <Config Name="Radarr API Key" Target="RADARR_API_KEY" Default="" Mode="" Description="Optional Radarr API key (Settings > General > API Key)." Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
 
   <Config Name="Gemini API Key" Target="GEMINI_API_KEY" Default="" Mode="" Description="Optional. Enables the 'ai' discovery source (add 'ai' to TRAKT_LISTS). Your watch history and library titles are sent to Google Gemini — see the README's AI discovery privacy notes before enabling." Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
+
+  <!-- ═══════════════════════════════════════════════════════════════ -->
+  <!-- FAVORITES JOB (v1.12.0)                                         -->
+  <!-- ═══════════════════════════════════════════════════════════════ -->
+
+  <Config Name="Favorites Enabled" Target="FAVORITES_ENABLED" Default="false" Mode="" Description="Heart a title in Jellyfin to protect it and to upgrade a movie. A hearted movie on the 'from' profile is moved to the 'to' profile, tagged, monitored and searched once; other movies and shows are only tagged. Needs Radarr URL + API key. false = the job does nothing." Type="Variable" Display="advanced" Required="false" Mask="false">false</Config>
+
+  <Config Name="Favorites Dry Run" Target="FAVORITES_DRY_RUN" Default="true" Mode="" Description="true = only log what would be done; nothing is changed in Radarr/Sonarr/SABnzbd and nothing is written to the database. Enable the job with this left true first, read the log, then set it to false." Type="Variable" Display="advanced" Required="false" Mask="false">true</Config>
+
+  <Config Name="Favorites From Profile" Target="FAVORITES_FROM_PROFILE" Default="" Mode="" Description="Radarr quality profile NAME a hearted movie must be on to be upgraded (exactly as shown in Radarr > Settings > Profiles). Required when the favorites job is enabled." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+
+  <Config Name="Favorites To Profile" Target="FAVORITES_TO_PROFILE" Default="" Mode="" Description="Radarr quality profile NAME a hearted movie is moved to. Required when the favorites job is enabled." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+
+  <Config Name="Favorites Tag" Target="FAVORITES_TAG" Default="favorites" Mode="" Description="Tag written to Radarr and Sonarr for hearted titles (created if missing). Lowercase a-z, 0-9 and '-'. Add the same tag to your cleanup tool's exclusion list." Type="Variable" Display="advanced" Required="false" Mask="false">favorites</Config>
+
+  <Config Name="Favorites Tag Series" Target="FAVORITES_TAG_SERIES" Default="true" Mode="" Description="true = hearting a show, season or episode tags the whole series in Sonarr (TV quality is never changed). false = movies only." Type="Variable" Display="advanced" Required="false" Mask="false">true</Config>
+
+  <Config Name="Favorites SABnzbd Priority" Target="FAVORITES_SAB_PRIORITY" Default="high" Mode="" Description="SABnzbd priority for an upgraded movie's download: low, normal, high or force. normal = leave the download alone." Type="Variable" Display="advanced" Required="false" Mask="false">high</Config>
+
+  <Config Name="Favorites Check Interval" Target="FAVORITES_CHECK_INTERVAL_SECONDS" Default="45" Mode="" Description="How often to look for new hearts, in seconds. Rides on the playback check, so values below that interval have no extra effect." Type="Variable" Display="advanced" Required="false" Mask="false">45</Config>
+
+  <Config Name="Favorites Jellyfin User IDs" Target="FAVORITES_JELLYFIN_USER_IDS" Default="" Mode="" Description="Comma-separated Jellyfin user IDs (UUIDs) whose hearts count. Blank = the same users as JELLYFIN_USER_IDS." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
 
 </Container>

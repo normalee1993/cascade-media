@@ -2436,6 +2436,28 @@ def _probe_alerts(conn, results, send=False):
         )
 
 
+def _probe_favorites(results):
+    """Optional. Check the FAVORITES_* settings against Radarr/Sonarr/Jellyfin,
+    read-only. The checks live in favorites.py (imported lazily: it pulls in
+    media_automation, which discovery otherwise never loads)."""
+    try:
+        import favorites
+        report = favorites.validation_report()
+    except Exception as e:
+        _validate_print_fail("Favorites", f"{type(e).__name__}: {e}")
+        return
+    if not report:
+        results["optional_unset"].append("Favorites job (FAVORITES_ENABLED=false)")
+        return
+    for level, label, detail in report:
+        if level == "ok":
+            _validate_print_ok(label, detail)
+        elif level == "fail":
+            _validate_print_fail(label, detail)
+        else:
+            print(f"! {label}: {_redact_secrets(detail)}")
+
+
 def cmd_validate(conn, send=False):
     """Probe every configured integration and report ✓/✗ for each.
 
@@ -2455,6 +2477,7 @@ def cmd_validate(conn, send=False):
     _probe_radarr(results)
     _probe_jellyfin(results)
     _probe_sabnzbd(results)
+    _probe_favorites(results)
     _probe_alerts(conn, results, send=send)
 
     if results["optional_unset"]:

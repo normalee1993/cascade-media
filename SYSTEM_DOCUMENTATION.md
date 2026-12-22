@@ -14,12 +14,13 @@
 5. [scheduler.py - The Orchestrator](#schedulerpy---the-orchestrator)
 6. [media_automation.py - Core TV Automation](#media_automationpy---core-tv-automation)
 7. [trakt_discovery.py - Content Discovery Engine](#trakt_discoverypy---content-discovery-engine)
-8. [Environment Variables - Complete Reference](#environment-variables---complete-reference)
-9. [Database Schema](#database-schema)
-10. [API Integrations](#api-integrations)
-11. [Execution Flows](#execution-flows)
-12. [Filter Pipeline](#filter-pipeline)
-13. [Docker and Deployment](#docker-and-deployment)
+8. [favorites.py - Favorites Job](#favoritespy---favorites-job)
+9. [Environment Variables - Complete Reference](#environment-variables---complete-reference)
+10. [Database Schema](#database-schema)
+11. [API Integrations](#api-integrations)
+12. [Execution Flows](#execution-flows)
+13. [Filter Pipeline](#filter-pipeline)
+14. [Docker and Deployment](#docker-and-deployment)
 
 ---
 
@@ -132,6 +133,7 @@ SCHEDULER (scheduler.py) orchestrates everything:
 | `media_automation.py` | ~2620 | TV show lifecycle - monitoring, unlocking, queue management, matched-by-ID auto-import |
 | `trakt_discovery.py` | ~2510 | Content discovery - Trakt + TMDB + Seerr with 13-stage filter + AI (Gemini) source, alerts, `validate` |
 | `taste_profile.py` | ~640 | Statistical taste profile for AI discovery (v1.10.0) - Trakt/TMDB/Jellyfin stats rendered into the prompt |
+| `favorites.py` | ~690 | Favorites job (v1.12.0) - Jellyfin hearts -> Radarr profile upgrade + tag, Sonarr tag, SABnzbd priority |
 | `security_utils.py` | ~150 | Shared helpers (v1.11.0) - log/exception redaction, Retry-After clamp, safe logging, prompt sanitizing, private file writes |
 | `requirements.txt` | ~25 | Hash-pinned Python dependencies used by the Dockerfile and CI |
 | `docker-compose.yml` | ~50 | Docker Compose service definition (read-only, capabilities dropped) |
@@ -144,7 +146,7 @@ SCHEDULER (scheduler.py) orchestrates everything:
 | `README.md` | ~580 | User documentation |
 | `logo.svg` | 1 | 100x100 SVG icon |
 | `LICENSE` | 21 | MIT License |
-| `data/media_automation.db` | - | SQLite database (7 tables, WAL mode) |
+| `data/media_automation.db` | - | SQLite database (9 tables, WAL mode) |
 
 ---
 
@@ -176,7 +178,7 @@ Entry point for the Docker container. Manages scheduling, concurrency, and the w
 |--------|------|------|---------|
 | Main | Main thread | `poll_lock` (non-blocking) | 15-min polling loop |
 | Webhook Server | Daemon | N/A | BoundedThreadingHTTPServer on port 9191 (connection cap + per-connection deadline) |
-| Playback Check | Daemon | `playback_lock` (non-blocking) | 45-sec playback detection (in-process; stamps a heartbeat each iteration) |
+| Playback Check | Daemon | `playback_lock` (non-blocking) | 45-sec playback detection (in-process; stamps a heartbeat each iteration). Also runs the favorites check (`favorites.check_favorites`) in the same thread, inside its own error boundary, when `FAVORITES_ENABLED=true` |
 | Playback Watchdog | Daemon | N/A | Every 60 s: if no playback iteration finished within max(10× interval, 15 min), starts a fresh loop (the stale one exits if it wakes); `GET /` returns 503 while stalled |
 | Trakt Discovery | Daemon | `trakt_lock` (non-blocking) | Daily clock-based discovery |
 | Webhook Executor | ThreadPool(3) | `webhook_lock` (blocking) | Sequential webhook processing |
@@ -421,6 +423,55 @@ users may add `ai` to `TRAKT_CROSS_LIST_SOURCES` or `TRAKT_PREMIUM_BYPASS_LISTS`
 
 ---
 
+## favorites.py - Favorites Job
+
+### Purpose
+Added in v1.12.0, off by default. Turns a Jellyfin favorite (a per-user flag that Radarr, Sonarr and cleanup tools cannot see) into something they can act on: a quality-profile upgrade for movies and a tag for movies and shows.
+
+### Behaviour
+
+| Hearted item | Condition | Action |
+|---|---|---|
+| Movie | In Radarr on `FAVORITES_FROM_PROFILE` | `PUT /movie/editor` sets profile = `FAVORITES_TO_PROFILE`, `monitored = true`, adds the tag (one atomic call, verified by re-reading the movie) → `POST /command MoviesSearch` once → ledger row `upgraded` |
+| Movie | In Radarr on any other profile (incl. the "to" profile) | Tag added → ledger row `tagged`. Profile, monitoring and files untouched |
+| Movie | Not in Radarr (matched by TMDB id) | Logged, skipped, re-checked after 15 min. No ledger row |
+| Series / Season / Episode | Parent series in Sonarr (matched by TVDB id) | `PUT /series/editor` adds the tag to the series → ledger row `tagged`. Quality profile, monitoring and searches untouched |
+| Anything | Already in the ledger | Nothing — never handled twice, never downgraded, un-hearting does nothing |
+
+**Download priority.** An `upgraded` row starts with `priority_state = pending`. Each pass looks the movie up in Radarr's queue; the record's `downloadId` is the SABnzbd `nzo_id`, which is then set to `FAVORITES_SAB_PRIORITY` (`priority_state = set`). The queue is read every pass for the first 30 minutes after an upgrade, then every 5 minutes, for up to 30 days (`expired` after that) — so a release Radarr grabs later through its own RSS sync is still prioritised. The job itself never re-searches (except to retry a search command that failed).
+
+**Dry run.** `FAVORITES_DRY_RUN` (default `true`) or the global `DRY_RUN` makes the job log `[DRY RUN] Would upgrade …` / `Would tag …` once per title per process. No Radarr/Sonarr/SABnzbd write is made, the tag is not created, and the ledger table is not even created.
+
+**Failures.** A profile name that does not resolve, or a failed Radarr/Sonarr write, changes nothing, is logged at ERROR, and sends one alert per kind per 24 h through the existing channels (`trakt_discovery._send_alert_webhook`, imported lazily). The failed title is retried after 15 minutes. One user whose favorites can't be read does not block the others.
+
+### Where it runs
+`scheduler.playback_check_loop` calls `favorites.check_favorites(conn, session, stop_event)` after each playback check, reusing that thread's SQLite connection and `requests.Session`. The call is a no-op unless enabled and self-throttles to `FAVORITES_CHECK_INTERVAL_SECONDS`. `favorites` imports `media_automation` for its HTTP helpers (retry, redaction, no cross-host redirects); `media_automation` never imports `favorites`.
+
+**Cost of an idle pass:** one `GET /Users/{id}/Items?IsFavorite=true…` per tracked user plus one indexed SQLite read. Radarr/Sonarr are contacted only for a favorite with no ledger row.
+
+### Environment Variables
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `FAVORITES_ENABLED` | `false` | Master switch |
+| `FAVORITES_DRY_RUN` | `true` | Log only; no external write, no DB write |
+| `FAVORITES_FROM_PROFILE` | "" | Radarr quality profile name to upgrade from (required when enabled) |
+| `FAVORITES_TO_PROFILE` | "" | Radarr quality profile name to upgrade to (required when enabled) |
+| `FAVORITES_TAG` | `favorites` | Tag written to Radarr/Sonarr, created if missing (`a-z`, `0-9`, `-`) |
+| `FAVORITES_TAG_SERIES` | `true` | Tag hearted shows in Sonarr |
+| `FAVORITES_SAB_PRIORITY` | `high` | `low` / `normal` / `high` / `force`; `normal` = no priority change |
+| `FAVORITES_CHECK_INTERVAL_SECONDS` | `45` | Minimum seconds between passes |
+| `FAVORITES_JELLYFIN_USER_IDS` | `JELLYFIN_USER_IDS` | Users whose favorites count |
+
+Profile names and the tag are resolved by name on use (case- and whitespace-insensitive; profile ids cached 10 minutes). `trakt_discovery.py validate` checks all of the above read-only when the job is enabled.
+
+### CLI Commands
+| Command | Purpose |
+|---------|---------|
+| `python favorites.py run` | One pass now, honouring `FAVORITES_DRY_RUN` / `DRY_RUN` |
+| `python favorites.py status` | List the ledger |
+
+---
+
 ## Environment Variables - Complete Reference
 
 ### Format Examples
@@ -517,6 +568,16 @@ PRIMARY KEY (media_type, trakt_id, source)
 ```sql
 id INTEGER PRIMARY KEY AUTOINCREMENT, media_type TEXT, tmdb_id INTEGER,
 title TEXT, source TEXT, requested_at TEXT
+```
+
+**`favorite_items`** (v1.12.0) - Favorites job ledger; created on the first real (non-dry-run) write
+```sql
+media_type TEXT, ext_id INTEGER, arr_id INTEGER, title TEXT, favorited_by TEXT,
+action TEXT, processed_at TEXT, searched_at TEXT, priority_state TEXT, priority_at TEXT
+PRIMARY KEY (media_type, ext_id)
+-- media_type: "movie" (ext_id = TMDB id, arr_id = Radarr id) | "series" (ext_id = TVDB id, arr_id = Sonarr id)
+-- action: "upgraded" | "tagged"
+-- priority_state (upgraded movies only): "pending" | "set" | "expired" | NULL (priority disabled)
 ```
 
 ### Configuration

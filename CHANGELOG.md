@@ -4,6 +4,40 @@ All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.12.1] - 2026-12-20
+
+### Changed
+- **Python libraries updated** (patch-level, no behaviour change): `requests` 2.34.0 → 2.34.2, `urllib3` 2.8.0 → 2.8.1, `idna` 3.20 → 3.22, `charset-normalizer` 3.5.2 → 3.5.3, `certifi` 2026.10.23 → 2026.11.20 (refreshed CA bundle), `tzdata` 2026.2 → 2026.6 (current time-zone rules). Still hash-pinned; every hash was checked against PyPI.
+- **CI only:** GitHub Actions updated and still pinned to commit SHAs (`actions/checkout` v7.0.1, `actions/setup-python` v7.1.0, `docker/login-action` v4.8.0, `docker/metadata-action` v6.2.0, `docker/build-push-action` v7.4.0). No effect on the image.
+
+### Notes
+- SemVer: PATCH. No configuration changes. 377 unit tests.
+
+## [v1.12.0] - 2026-12-20
+
+### Added
+- **Favorites job: heart a title in Jellyfin to protect it, and to upgrade a movie** (new `favorites.py`, off by default). A Jellyfin favorite is a per-user flag that Radarr, Sonarr and cleanup tools cannot see; this job turns it into something they can.
+  - **Movie on your "from" quality profile** (`FAVORITES_FROM_PROFILE`): moved to the "to" profile (`FAVORITES_TO_PROFILE`), tagged `FAVORITES_TAG` (default `favorites`, created if missing), set monitored, and searched once. When Radarr grabs the release — right away or weeks later through its own RSS sync — the download is raised to `FAVORITES_SAB_PRIORITY` (default `high`) in SABnzbd so it starts ahead of the rest of the queue.
+  - **Movie on any other profile** (including one already on the "to" profile): tagged only.
+  - **Show, or any hearted season or episode of it**: the whole series is tagged in Sonarr. TV quality is never changed and nothing is searched or downloaded (`FAVORITES_TAG_SERIES=false` turns this off).
+  - **Never downgrades and never undoes:** removing a heart does nothing, and a title is handled once (new `favorite_items` table), so moving a movie back by hand is respected.
+  - **Near-instant, at almost no cost:** hearts are checked on the existing in-process playback loop (`FAVORITES_CHECK_INTERVAL_SECONDS`, default 45). An idle pass is one small Jellyfin request per tracked user; Radarr and Sonarr are contacted only for a favorite that has never been handled. Titles not in Radarr/Sonarr are skipped, logged once, and re-checked every 15 minutes.
+  - **Safe to switch on:** `FAVORITES_ENABLED=false` by default, and `FAVORITES_DRY_RUN=true` by default — with the job enabled it first only logs `[DRY RUN] Would upgrade …` / `Would tag …`, changes nothing in Radarr/Sonarr/SABnzbd and writes nothing to the database. The global `DRY_RUN=true` also forces a dry run.
+  - Profiles and the tag are resolved **by name** (case- and spacing-insensitive), never by id. A profile name that doesn't exist changes nothing and sends one alert through the existing webhook/email channels; so does a Radarr/Sonarr write failure (at most one alert per day per kind).
+  - Tracked users: `FAVORITES_JELLYFIN_USER_IDS`, falling back to `JELLYFIN_USER_IDS`.
+  - New commands: `python favorites.py run` (one pass now) and `python favorites.py status` (what has been processed).
+- **`validate` checks the favorites settings** when the job is enabled: both profile names resolve in Radarr, the tag name is valid (and whether it exists yet), every tracked user exists in Jellyfin, the SABnzbd priority is a known value, and whether the job is in dry-run or live mode. Read-only — it does not create the tag.
+- New settings (all optional): `FAVORITES_ENABLED`, `FAVORITES_DRY_RUN`, `FAVORITES_FROM_PROFILE`, `FAVORITES_TO_PROFILE`, `FAVORITES_TAG`, `FAVORITES_TAG_SERIES`, `FAVORITES_SAB_PRIORITY`, `FAVORITES_CHECK_INTERVAL_SECONDS`, `FAVORITES_JELLYFIN_USER_IDS` — in `.env.example`, the README table and the Unraid template.
+
+### Fixed
+- **`update.sh` no longer stops inside a pager.** Listing the incoming commits opened `less` in an interactive terminal and waited for `q`; it now prints them and carries on.
+
+### Notes
+- SemVer: MINOR (new optional feature, new settings). 377 unit tests.
+- **Upgrading changes nothing until you opt in.** With no `FAVORITES_*` variables set the job is off. Because `update.sh` itself changed, the next `./update.sh` stops and asks for `--yes` once.
+- There is no built-in download budget: a Remux is typically 50–80 GB, so cap usage in your download client if you need to.
+- If you use a cleanup tool that excludes by *arr tag (e.g. Jellysweep's `exclude_tags`), add `FAVORITES_TAG` to its movie **and** TV exclusion lists — this job writes the tag, it does not configure the cleanup tool.
+
 ## [v1.11.1] - 2026-12-20
 
 ### Fixed
@@ -334,6 +368,12 @@ Initial public release.
 - **Docker image** published to GHCR (`ghcr.io/normalee1993/cascade-media`).
 - **Unraid Community Applications template** in `templates/cascade-media.xml`.
 
+[v1.12.1]: https://github.com/normalee1993/cascade-media/releases/tag/v1.12.1
+[v1.12.0]: https://github.com/normalee1993/cascade-media/releases/tag/v1.12.0
+[v1.11.1]: https://github.com/normalee1993/cascade-media/releases/tag/v1.11.1
+[v1.11.0]: https://github.com/normalee1993/cascade-media/releases/tag/v1.11.0
+[v1.10.0]: https://github.com/normalee1993/cascade-media/releases/tag/v1.10.0
+[v1.9.0]: https://github.com/normalee1993/cascade-media/releases/tag/v1.9.0
 [v1.8.1]: https://github.com/normalee1993/cascade-media/releases/tag/v1.8.1
 [v1.8.0]: https://github.com/normalee1993/cascade-media/releases/tag/v1.8.0
 [v1.7.0]: https://github.com/normalee1993/cascade-media/releases/tag/v1.7.0

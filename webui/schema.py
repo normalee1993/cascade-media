@@ -251,6 +251,41 @@ SECTIONS = [
         ],
     },
     {
+        "id": "favorites", "title": "Favorites",
+        "intro": "Heart a title in Jellyfin to protect it from cleanup tools and, for a movie, "
+                 "upgrade its quality. Needs Radarr under Connections. Removing a heart does "
+                 "nothing; each title is only ever handled once.",
+        "fields": [
+            F("FAVORITES_ENABLED", "Enable favorites job", "bool", "false", restart=True),
+            F("FAVORITES_DRY_RUN", "Favorites dry run", "bool", "true", restart=True,
+              help="Only log what would be done. Turn the job on with this left on first, "
+                   "read the log, then switch it off to go live."),
+            F("FAVORITES_FROM_PROFILE", "Upgrade movies from profile", "text", restart=True,
+              placeholder="Auto - WEB 2160p",
+              help="Radarr quality profile name, exactly as shown in Radarr > Settings > "
+                   "Profiles. A hearted movie on this profile is upgraded; on any other "
+                   "profile it is only tagged."),
+            F("FAVORITES_TO_PROFILE", "Upgrade movies to profile", "text", restart=True,
+              placeholder="Remux + WEB 1080p/2160p",
+              help="Radarr quality profile name the movie is moved to."),
+            F("FAVORITES_TAG", "Tag", "text", "favorites", restart=True, pattern=r"^[a-z0-9-]+$",
+              pattern_hint="Lowercase letters, numbers and dashes only.",
+              help="Written to Radarr and Sonarr (created if missing). Add the same tag to "
+                   "your cleanup tool's exclusion list."),
+            F("FAVORITES_TAG_SERIES", "Tag hearted shows too", "bool", "true", restart=True,
+              help="Off = movies only. TV quality is never changed either way."),
+            F("FAVORITES_SAB_PRIORITY", "Upgrade download priority", "select", "high", restart=True,
+              choices=["low", "normal", "high", "force"],
+              help="SABnzbd priority for an upgraded movie's download. Normal leaves it alone."),
+            F("FAVORITES_CHECK_INTERVAL_SECONDS", "Check interval (seconds)", "int", "45", min=5,
+              restart=True,
+              help="How often to look for new hearts. It rides on the playback check, so "
+                   "values below that interval have no extra effect."),
+            F("FAVORITES_JELLYFIN_USER_IDS", "Jellyfin user IDs", "list", restart=True,
+              help="Whose hearts count (user UUIDs). Empty = the same users as under Connections."),
+        ],
+    },
+    {
         "id": "alerts", "title": "Alerts",
         "intro": "Sent when Trakt needs manual re-authentication or AI discovery fails. "
                  "Webhook and email are independent; configure either, both or neither.",

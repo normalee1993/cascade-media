@@ -34,6 +34,8 @@ from security_utils import safe_log
 # imports media_automation, media_automation MUST NEVER import scheduler.
 import media_automation
 from webui import server as webui_server
+# The favorites job rides on the playback loop (same thread, conn and session).
+import favorites
 
 logging.basicConfig(
     level=logging.INFO,
@@ -715,6 +717,12 @@ def playback_check_loop(generation=None):
             except Exception as e:
                 # Error boundary: a playback failure must never crash the scheduler.
                 log.error(f"Error in playback check loop: {e}", exc_info=True)
+            try:
+                # No-op unless FAVORITES_ENABLED; self-throttled to its own interval.
+                favorites.check_favorites(conn, session=session, stop_event=shutdown_event)
+            except Exception as e:
+                # Same boundary: a favorites failure must never stop playback checks.
+                log.error(f"Error in favorites check: {e}", exc_info=True)
             if not _current():
                 log.warning("Stale playback loop woke up after being replaced; exiting")
                 break
@@ -803,6 +811,7 @@ def main():
     log.info(f"  Playback check interval: {PLAYBACK_CHECK_INTERVAL}s")
     log.info(f"  Script timeout: {SCRIPT_TIMEOUT}s")
     log.info(f"  Trakt discovery: {'enabled' if TRAKT_DISCOVERY_ENABLED else 'disabled'}")
+    log.info(f"  Favorites job: {favorites.describe()}")
     if TRAKT_DISCOVERY_ENABLED:
         next_run = next_discovery_run()
         wait = (next_run - datetime.now(timezone.utc)).total_seconds()
