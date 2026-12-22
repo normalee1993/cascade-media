@@ -39,6 +39,14 @@ class SchemaSyncTest(unittest.TestCase):
                          "Variables in .env.example with no entry in webui/schema.py — "
                          "add a field so the GUI can edit them")
 
+    def test_every_gui_setting_is_documented_in_env_example(self):
+        """The reverse direction: a variable removed or renamed in .env.example
+        must not linger in the GUI as a setting that does nothing."""
+        stale = set(schema.FIELDS) - _env_example_keys()
+        self.assertEqual(stale, set(),
+                         "Settings in webui/schema.py that are not in .env.example — "
+                         "remove/rename the field, or document the variable")
+
     def test_keys_unique_and_defaults_valid(self):
         keys = [f["key"] for s in schema.SECTIONS for f in s["fields"]]
         self.assertEqual(len(keys), len(set(keys)))

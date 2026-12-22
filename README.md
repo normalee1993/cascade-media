@@ -355,6 +355,8 @@ To manage the stack from the **Compose Manager** plugin (Compose Up / Down / Upd
 
 All configuration is done via the `.env` file (see `.env.example` for a template), and every setting below can also be changed from the [Web GUI](#web-gui).
 
+> **Maintainers — critical rule:** `.env.example` and the Web GUI change together. A pull request that adds, removes or renames a variable, or changes its default, allowed values or meaning, must update `webui/schema.py` in the same pull request (along with this table, `SYSTEM_DOCUMENTATION.md` and `templates/cascade-media.xml`). `tests/test_webui.py` fails CI when the variable names in the two drift apart; defaults and help text are not machine-checked, so review those by hand.
+
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `SONARR_URL` | Required | Sonarr server URL |
