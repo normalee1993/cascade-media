@@ -630,6 +630,18 @@ class AnswerTests(TraktCase):
             self.assertEqual(self.get(), NEW)
         self.assertEqual(seen, [("Trakt is connected again", True, False)])
 
+    def test_an_all_clear_that_was_cut_off_follows_the_next_night(self):
+        self.store(days=2)
+        self.trakt.replies[TOKEN] = [FIREWALL, GOOD]
+        self.get()
+        self.clock.advance(hours=2)
+        with patch.object(trakt_client, "_all_well", side_effect=SystemExit):  # stopped right after the save
+            with self.assertRaises(SystemExit):
+                self.get()
+        self.clock.advance(hours=22)
+        self.assertEqual([self.get(), self.get()], [NEW, NEW])
+        self.assertEqual([s for s, _ in self.sent][1:], ["Trakt is connected again"])
+
     def test_an_odd_end_date_does_not_cost_the_sign_in(self):
         for odd in ("604800.0", "7d", 10 ** 12, [1], None):
             with self.subTest(odd=odd):
@@ -979,6 +991,10 @@ class DatabaseTests(TraktCase):
         self.assertEqual(self.get(), OLD)
         self.assertEqual(self.renewals, 0)
         self.assertIn(".lock-trakt-renew", self.sent[0][1])
+        self.store(hours=-1)
+        self.assertIsNone(self.get())
+        self.assertEqual(len(self.sent), 2)
+        self.assertIn(".lock-trakt-renew", self.sent[1][1], "the end must name the real reason")
         trakt_auth.save_tokens(FROM_PAGE)  # the approved code can't be used again
         self.assertEqual(self.row(), (PAGE, PAGE_REFRESH))
 

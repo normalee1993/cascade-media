@@ -27,7 +27,7 @@ Trakt moves its sign-in to a new address and closes the old one on 1 February 20
 - From 1 February 2027 on, don't go back to a version before this one.
 
 ### Notes
-- SemVer: PATCH. No new settings, no new tables. 801 unit tests.
+- SemVer: PATCH. No new settings, no new tables. 802 unit tests.
 
 ## [v1.13.2] - 2026-12-24
 

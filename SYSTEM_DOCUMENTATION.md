@@ -359,7 +359,7 @@ OAuth device code, all of it in `trakt_client.py` (v1.13.3). Sign-in calls go to
 
 `renew()` is the only place that spends a renewal token, because each one works **once**:
 - It starts with 3 days or less left, one process at a time (lock file `.lock-trakt-renew` in the data folder), and only after a test write to the database.
-- It sends once. A stop of the container waits until the new tokens are stored: the renewing process holds the signal back, and the scheduler waits up to 25 seconds for the lock before it ends. This needs the 30 seconds that `stop_grace_period` (compose) or `--stop-timeout=30` (Unraid template) gives; Docker's own default is 10. The renewal call itself takes 20 seconds at most.
+- It sends once. A stop of the container waits until the new tokens are stored: the renewing process holds the signal back, and the scheduler waits up to 25 seconds for the lock before it ends. This needs the 30 seconds that `stop_grace_period` (compose) or `--stop-timeout=30` (Unraid template) gives; Docker's own default is 10. The renewal call normally ends within 20 seconds; very slow answers can take longer.
 - How it went is noted in `app_state` under `trakt:auth`, tied to that token by a short hash. The old access token stays in use until it ends.
 
 | Answer | Next attempt | Alert |

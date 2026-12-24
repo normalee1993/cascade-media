@@ -51,8 +51,9 @@ HOUR = 3600
 # "rejected" is less than a day, so that the next nightly search is not a few
 # seconds too early.
 WAIT = {"offline": HOUR, "refused": HOUR, "slow_down": HOUR // 4, "rejected": 20 * HOUR, "unknown": 6 * HOUR}
-# Connect, then wait for the answer. With the save it must fit into the 25 s
-# that scheduler.main() waits for a renewal when the container is stopped.
+# Connect, then wait for the answer. With the save it should fit into the 25 s
+# that scheduler.main() waits for a renewal when the container is stopped. Not a
+# hard limit: requests counts per address and per piece of the answer.
 RENEW_TIMEOUT = (5, 15)
 
 # Must stay identical to the table trakt_discovery.init_db() creates. Created
@@ -345,7 +346,7 @@ def _save_renewed(conn, data):
     return "renewed", ""
 
 
-def _alert(conn, tokens, kind, text, first=True):
+def _alert(conn, tokens, kind, text, first=True, key=ALERT):
     """Tell the user, for the kinds that need telling. alerts.notify() keeps a
     fault that comes back every night from mailing every night."""
     works = (f"The search for new titles still works until {tokens['expires_at'][:10]}."
@@ -375,7 +376,7 @@ def _alert(conn, tokens, kind, text, first=True):
     if first and kind in ("dead", "unsaved"):
         # Now the user has to act: a milder alert of the last days must not keep this one quiet.
         alerts.resolve(conn, ALERT)
-    alerts.notify(conn, ALERT, subject, message)
+    alerts.notify(conn, key, subject, message)
 
 
 def renew(conn, force=False):
@@ -415,8 +416,11 @@ def renew(conn, force=False):
         _all_well(conn)
         return (load_tokens(conn) or tokens)["access_token"]
     log.error(f"The Trakt sign-in was not renewed: {text}")
-    if time_left(tokens) > timedelta(0) or kind in ("dead", "unsaved"):  # else get_token() tells
+    if time_left(tokens) > timedelta(0) or kind in ("dead", "unsaved"):
         _alert(conn, tokens, kind, text)
+    elif kind == "no_database":  # instead of "has ended": connecting again would not help
+        _alert(conn, tokens, kind, text, key=ENDED)
+    # The other kinds: get_token() says that the sign-in has ended, and why.
     return tokens["access_token"]
 
 
@@ -429,6 +433,7 @@ def get_token(conn):
                       f"There is no Trakt sign-in, so no new titles are requested. To connect, {CONNECT}")
         return None
     if time_left(tokens) > RENEW_BEFORE:
+        _all_well(conn)  # a stop right after the renewal may have cut the all-clear off
         return tokens["access_token"]
     token, tokens = renew(conn), load_tokens(conn)
     if tokens and time_left(tokens) > timedelta(0):

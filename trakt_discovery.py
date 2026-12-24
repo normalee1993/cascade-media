@@ -1973,7 +1973,9 @@ def cmd_status(conn):
         left = trakt_client.time_left(tokens)
         if left > timedelta(0):
             print(f"Token: Valid until {end} ({left.days} days left)")
-            if left <= trakt_client.RENEW_BEFORE:
+            if trakt_client.is_dead(conn, tokens):
+                print(f"  Trakt no longer renews this sign-in. To connect again, {trakt_client.RECONNECT}")
+            elif left <= trakt_client.RENEW_BEFORE:
                 print("  The next search for new titles renews it")
         else:
             print(f"Token: EXPIRED on {end}")
