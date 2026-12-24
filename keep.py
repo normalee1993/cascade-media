@@ -56,6 +56,7 @@ NO_REMUX_FILES = 20                    # that many films with a file and no Remu
 RULES_EVERY = timedelta(minutes=10)
 STILL_THERE = timedelta(minutes=30)
 RETRY_SECONDS = (0, 0, 60, 300, 900)   # after 0, 1, 2 ... failures of one title
+TOOL_RETRY_SECONDS = (0, 60, 120, 300, 600)  # the same for the cleanup tool
 ALERT_AFTER = 3                        # failures of one title
 
 # keep_titles.held
@@ -90,6 +91,8 @@ def reset_state():
     _state.clear()
     _state.update(last_check=None,   # monotonic time of the last pass
                   library={},        # "movie"/"show" -> (monotonic time, {id: title})
+                  absent=set(),      # titles with a heart or star that those lists do not have
+                  tool={},           # "movie"/"show" -> (failures, monotonic time to try again)
                   looked={},         # signal -> monotonic time Jellyfin was asked about it
                   held=set(),        # hearts the brake held in the last pass
                   retry={},          # key -> monotonic time before which we don't try again
@@ -591,8 +594,11 @@ def _load_library(p, fresh):
     """Fill p.library. The lists are big, so a quiet pass uses those of the last
     15 minutes; before anything is changed they are read again."""
     p.cached = False
+    wanted = {key[:2] for key, s in p.signals.items() if s["state"] == "on"} | set(p.stars)
     for kind in APPS:
         cached = _state["library"].get(kind)
+        if cached and any(key[0] == kind and key[1] not in cached[1] for key in wanted - _state["absent"]):
+            cached = None  # a new heart or star: its title may have been added a minute ago
         if not fresh and cached and time.monotonic() - cached[0] < LOOK_AGAIN_SECONDS:
             p.library[kind], p.cached = cached[1], True
             continue
@@ -602,6 +608,7 @@ def _load_library(p, fresh):
             _state["library"][kind] = (time.monotonic(), read[0])
         else:
             _state["library"].pop(kind, None)
+    _state["absent"] = {key for key in wanted if key[1] not in (p.library.get(key[0]) or {})}
 
 
 def _is_ours(p, key, title):
@@ -1083,6 +1090,17 @@ def _apply(p, items):
 # ============================================================
 # THE CLEANUP TOOL
 # ============================================================
+def _tool_rests(kind):
+    """True while the cleanup tool, which did not answer or was busy, is left alone."""
+    return _state["tool"].get(kind, (0, 0))[1] > time.monotonic()
+
+
+def _tool_answered(kind, worked):
+    failures = 0 if worked else _state["tool"].get(kind, (0, 0))[0] + 1
+    wait = TOOL_RETRY_SECONDS[min(failures, len(TOOL_RETRY_SECONDS) - 1)]
+    _state["tool"][kind] = (failures, time.monotonic() + wait)
+
+
 def _run_rules(p):
     """Let the cleanup tool look at the tags soon after they changed."""
     kinds = {old: kind for kind, old in OLD_KIND.items()}
@@ -1102,11 +1120,13 @@ def _run_rules(p):
     wanted, ran = db.get_state(p.conn, WANTED_KEY) or {}, db.get_state(p.conn, RAN_KEY) or {}
     for kind in list(wanted):
         last = _moment(ran.get(kind) or "")
-        if last and timedelta(0) <= _now() - last < RULES_EVERY:
+        if _tool_rests(kind) or (last and timedelta(0) <= _now() - last < RULES_EVERY):
             continue
         # Noted first, so that a crash can not turn into a run every 45 seconds.
         db.set_state(p.conn, RAN_KEY, {**ran, kind: db.iso(_now())})
-        if maintainerr.run_rules(kind):
+        started = maintainerr.run_rules(kind)
+        _tool_answered(kind, started)
+        if started:
             ran[kind] = db.iso(_now())
             del wanted[kind]
             db.set_state(p.conn, WANTED_KEY, wanted)
@@ -1121,7 +1141,10 @@ def _still_leaving(p):
         if row["check_after"] and row["verdict"] == "keep" and row["applied_at"] and row["check_after"] <= p.stamp:
             due.setdefault(key[0], []).append(key)
     for kind, keys in due.items():
+        if _tool_rests(kind):
+            continue
         listed = maintainerr.collection_items(kind)
+        _tool_answered(kind, listed is not None)
         if listed is None:
             continue
         listed = {item["ext_id"] for item in listed}

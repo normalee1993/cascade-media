@@ -24,8 +24,8 @@ log = logging.getLogger("housekeeping")
 
 
 def _stars(conn):
-    """The stars on Trakt; nobody needs them while KEEP_MODE is off."""
-    if settings.value("KEEP_MODE") == "off":
+    """The stars on Trakt; nobody needs them while they decide nothing."""
+    if "off" in (settings.value("KEEP_MODE"), str(settings.value("KEEP_STAR_THRESHOLD"))):
         return "not due"
     return "ok" if trakt_ratings.sync(conn) else "failed"
 

@@ -176,13 +176,15 @@ class JobTests(JobCase):
                 self.assertEqual(list(self.stars()), [("movie", 10_001)])
                 self.assertIn(ACTIVITIES, self.trakt.asked())
 
-    def test_trakt_is_not_asked_while_it_is_off(self):
-        self.patch(patch.dict(os.environ, {"KEEP_MODE": "off"}))
+    def test_trakt_is_not_asked_while_stars_decide_nothing(self):
         self.trakt.give("movies", 1, 9)
-        out = self.run_all()
-        self.assertEqual(self.trakt.calls, [])
-        self.assertEqual(self.table(), [])
-        self.assertEqual(out["prune"], "ok")
+        for off in ("KEEP_MODE", "KEEP_STAR_THRESHOLD"):
+            with self.subTest(off), patch.dict(os.environ, {"KEEP_MODE": "on", "KEEP_STAR_THRESHOLD": "8", off: "off"}):
+                self.later(days=2)
+                out = self.run_all()
+                self.assertEqual(self.trakt.calls, [])
+                self.assertEqual(self.table(), [])
+                self.assertEqual(out["prune"], "ok")
 
     def test_old_records_are_deleted_once_a_day(self):
         self.old_run(399)

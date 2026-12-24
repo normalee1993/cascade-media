@@ -672,9 +672,9 @@ class OwnerTests(PeopleCase):
             self.clock.advance(seconds=45)
             people.owner(ma)
         self.assertEqual(len(self.house.calls), asked)
-        self.house.jellyfin[0]["Id"] = SAM  # the account was made again
+        self.house.jellyfin[0]["Id"] = again = "d4" * 16  # the account was made again
         self.clock.advance(minutes=2)
-        self.assertEqual(people.owner(ma), (True, SAM))
+        self.assertEqual(people.owner(ma), (True, again))
 
     def test_a_changed_setting_counts_at_once(self):
         """For ten minutes a low star would take off the wrong person's heart."""

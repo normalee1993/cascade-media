@@ -232,6 +232,12 @@ class Maintainerr:
         if (call.method, path) == ("GET", "collections/media"):
             kind = next(k for k, ids in self.GROUPS.items() if str(ids[1]) == call.query["collectionId"])
             return Answer(200, [self._member(kind, ext, by_hand) for ext, by_hand in self.members[kind].items()])
+        page = re.fullmatch(r"collections/media/(\d+)/content/1", path)
+        if call.method == "GET" and page:  # the same members, with their titles
+            kind = next(k for k, ids in self.GROUPS.items() if str(ids[1]) == page[1])
+            items = [dict(self._member(kind, ext, by_hand), mediaData={"title": f"Title {ext}"})
+                     for ext, by_hand in self.members[kind].items()]
+            return Answer(200, {"totalSize": len(items), "items": items})
         run = re.fullmatch(r"rules/(\d+)/execute", path)
         if call.method == "POST" and run:
             if self.busy:
@@ -1338,7 +1344,7 @@ class HeartTests(KeepCase):
         still_there = Answer(200, {"IsFavorite": True})
         for trouble in (Answer(500, {}), DOWN, still_there):
             with self.home.broken("DELETE", "/UserFavoriteItems/film-1001-0", trouble) as rule:
-                self.loop(20, tolerate=True)
+                self.loop(40, tolerate=True)  # the pauses grow to 15 minutes
             self.assertGreater(rule["used"], 1, "tried only once")
             self.assertEqual(self.signal(1001)["state"], "removing")
             self.assertTrue(self.in_ledger(1001), "without this note the hearts job starts the copy again")
@@ -2021,6 +2027,33 @@ class ProfileTests(KeepCase):
 
 
 # ---------------------------------------------------------- the clean-up tool
+class NewTitleTests(KeepCase):
+    """The lists of Radarr and Sonarr are kept for 15 minutes."""
+
+    def lists_read(self):
+        return sum(1 for call in self.home.calls if call.method == "GET" and re.search(r"/(movie|series)$", call.path))
+
+    def test_a_star_for_a_title_that_was_just_added(self):
+        self.switch_on()
+        self.home.film(1001, BOT)
+        self.home.show(5001, BOT)
+        self.star(1001, 9)
+        self.star(5001, 9)
+        self.loop(2)
+        self.assertKept(1001)
+        self.assertKept(5001)
+
+    def test_a_star_for_a_title_nobody_has(self):
+        """Most stars are for things seen elsewhere: they must not cost a big read in every pass."""
+        self.switch_on()
+        for ext in (1001, 5001):
+            self.star(ext, 9)
+        self.loop(2)
+        self.home.calls.clear()
+        self.loop(10)
+        self.assertLessEqual(self.lists_read(), 2)
+
+
 class RuleRunTests(KeepCase):
     def setUp(self):
         super().setUp()
@@ -2073,6 +2106,15 @@ class RuleRunTests(KeepCase):
         self.tool.busy = False
         self.loop(2)
         self.assertEqual(len(self.runs("movie")), 1)
+
+    def test_a_tool_that_is_down_is_not_asked_in_every_pass(self):
+        self.star(1001, 9)
+        self.home.before = lambda call: DOWN if call.service == "maintainerr" else None
+        self.home.calls.clear()
+        self.loop(60)
+        asked = sum(1 for call in self.home.calls if call.service == "maintainerr")
+        self.assertGreater(asked, 3)
+        self.assertLess(asked, 20, "once a minute would fill the log")
 
     def test_the_tool_is_down(self):
         self.home.before = lambda call: DOWN if call.service == "maintainerr" else None
