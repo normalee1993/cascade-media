@@ -285,7 +285,8 @@ SECTIONS = [
               help="Written to Radarr and Sonarr (created if missing). Make your cleanup tool "
                    "(e.g. Maintainerr) skip titles with this tag."),
             F("FAVORITES_TAG_SERIES", "Tag hearted shows too", "bool", "true", restart=True,
-              help="Off = movies only. TV quality is never changed either way."),
+              help="Off = movies only. TV quality is never changed either way. A show kept by \"What "
+                   "stays\" gets the tag in any case."),
             F("FAVORITES_SAB_PRIORITY", "Upgrade download priority", "select", "high", restart=True,
               choices=["low", "normal", "high", "force"],
               help="SABnzbd priority for an upgraded movie's download. Normal leaves it alone."),

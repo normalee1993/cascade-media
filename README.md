@@ -86,9 +86,12 @@ Stars are read from the connected Trakt account every 15 minutes. Infuse sends i
 - **The newest one wins:** a high star after a low one keeps the title again.
 - **Somebody else's heart always keeps a title,** whatever you rate it.
 - **`leave-early` only goes on titles that the container or the star-giver asked for** (it compares Seerr's request tags). For a title of another person, or without a request tag, a low star only takes your own heart and the protection off.
+- **A heart you take off** counts after two looks 10 minutes apart. If it was the account's only heart, or several go within an hour, the title stays protected until you confirm it.
+- **A `favorites` tag you write or remove by hand** in Radarr or Sonarr counts too. It is noticed within 15 minutes, and a removed one stays off until a newer heart or star.
 - **Thumbs from streaming apps never count.** Trakt stores them as 3, 7 or 10 at exactly midnight.
 - **Stars given before you switched it on do nothing.** `python /app/keep.py old-stars` lists the titles with an old high star, so you can heart what should stay.
 - **Brakes:** more than 10 titles that would leave within a day, several hearts that vanish at once, or more than 10 profile moves in one go are held back until you confirm them, with one alert. Keeping a title is never held back.
+- **If something can't be read** (Jellyfin, Radarr, Sonarr or Seerr), nothing is released until it can. A wrong ID in `FAVORITES_JELLYFIN_USER_IDS` counts as such; `validate` names it.
 
 **Turning it on**
 
@@ -596,7 +599,7 @@ One-time processing for series that were already in Sonarr before this script wa
 ```bash
 docker exec cascade-media python /app/media_automation.py --dry-run
 ```
-Logs what changes would be made without actually modifying anything. `--dry-run` works with `media_automation.py`, `trakt_discovery.py` and `favorites.py`, and only for that one command; the running container is not affected. It also wins over a `DRY_RUN` value saved in the Web GUI, which `docker exec -e DRY_RUN=true` does not.
+Logs what changes would be made without actually modifying anything. `--dry-run` works with `media_automation.py`, `trakt_discovery.py`, `favorites.py` and `keep.py undo`, and only for that one command; the running container is not affected. It also wins over a `DRY_RUN` value saved in the Web GUI, which `docker exec -e DRY_RUN=true` does not.
 
 > **Needs v1.13.2 or newer.** Older versions ignore the flag and run for real; use `docker exec -e DRY_RUN=true cascade-media …` there.
 
