@@ -50,7 +50,7 @@ Off by default. When a tracked user hearts something in Jellyfin (its web page o
 
 A Jellyfin favorite is a per-user flag that Radarr, Sonarr and cleanup tools can't see. The tag is what makes it visible: make your cleanup tool skip it and a hearted title is never swept. In Maintainerr, add a rule section "tag is not `favorites`" to both the movie and the show rule; in Jellysweep, add it to `exclude_tags` under both movies and TV.
 
-Things it never does: downgrade a movie, undo anything when a heart is removed, handle the same title twice (so moving a movie back by hand sticks), or touch a title that isn't in Radarr/Sonarr (logged and skipped).
+By itself this job never downgrades a movie, undoes nothing when a heart is removed, handles each title once (so moving a movie back by hand sticks) and leaves titles alone that aren't in Radarr/Sonarr (logged and skipped). If you want a removed heart or a low star to count too, turn on [What stays](#what-stays-stars-and-hearts).
 
 **Turning it on safely**
 
@@ -70,6 +70,55 @@ docker exec cascade-media python -u /app/favorites.py status
 ```
 
 Cost: an idle check is one small Jellyfin request per tracked user every `FAVORITES_CHECK_INTERVAL_SECONDS` (default 45). Radarr and Sonarr are only contacted when a new heart shows up. If no better release exists yet, the job does not keep searching — the movie simply stays monitored on the new profile and Radarr picks the release up through its normal RSS sync; the job keeps watching for that download for 30 days so it can still raise its priority.
+
+### What stays: stars and hearts
+
+Off by default (`KEEP_MODE`). A cleanup tool such as [Maintainerr](https://maintainerr.info) removes titles nobody watched. With this switched on, your stars and hearts decide which titles it may take. **The container never deletes media itself**; it only writes two tags, `favorites` and `leave-early`.
+
+Stars are read from the connected Trakt account every 15 minutes. Infuse sends its star ratings there, so a star given on the TV counts.
+
+| What you do | Movie | Show |
+|---|---|---|
+| Heart it, or give it `KEEP_STAR_THRESHOLD` stars or more | Tagged `favorites`, moved to `FAVORITES_TO_PROFILE` and searched once | Tagged `favorites` |
+| Give it fewer stars | Your heart and the `favorites` tag come off, `leave-early` goes on | The same |
+| Take your heart off | That heart's protection ends, the file stays; the normal rules of your cleanup tool apply again | The same |
+
+- **The newest one wins:** a high star after a low one keeps the title again.
+- **Somebody else's heart always keeps a title,** whatever you rate it.
+- **`leave-early` only goes on titles that the container or the star-giver asked for** (it compares Seerr's request tags). For a title of another person, or without a request tag, a low star only takes your own heart and the protection off.
+- **Thumbs from streaming apps never count.** Trakt stores them as 3, 7 or 10 at exactly midnight.
+- **Stars given before you switched it on do nothing.** `python /app/keep.py old-stars` lists the titles with an old high star, so you can heart what should stay.
+- **Brakes:** more than 10 titles that would leave within a day, several hearts that vanish at once, or more than 10 profile moves in one go are held back until you confirm them, with one alert. Keeping a title is never held back.
+
+**Turning it on**
+
+1. Set up the [favorites job](#favorites-heart-a-title-to-protect-it-and-upgrade-a-movie) first; the profiles and the tag come from there. While `FAVORITES_DRY_RUN` is true, this is a dry run as well.
+2. Set "Whose Trakt account this is" (`AI_PROFILE_JELLYFIN_USER`) to your Jellyfin name. A low star takes off only this person's heart.
+3. Choose `KEEP_STAR_THRESHOLD` and set `KEEP_MODE=dry-run`. The log lists what would change, `python /app/keep.py preview` shows it at any time.
+4. In Maintainerr, set `MAINTAINERR_URL` here and add the rules below. Then set `KEEP_MODE=on`.
+
+```bash
+docker exec cascade-media python -u /app/keep.py preview     # what it would do now (only reads)
+docker exec cascade-media python -u /app/keep.py status      # what was decided, and what is held back
+docker exec cascade-media python -u /app/keep.py old-stars   # titles with an old high star
+docker exec cascade-media python -u /app/keep.py confirm     # let the held titles go
+docker exec cascade-media python -u /app/keep.py undo        # take leave-early off everywhere
+```
+
+**Rules in Maintainerr.** Both sections go *before* the last ones that protect titles, because Maintainerr works through them from top to bottom. The first adds titles tagged `leave-early` that nobody played for 7 days:
+
+| Section | Rule |
+|---|---|
+| Leave early (section operator **OR**) | Jellyfin, last play date (including unfinished), before 7 days |
+| | OR Jellyfin, last play date (including unfinished), does not exist |
+| | AND Radarr/Sonarr tags contain `leave-early` |
+| Protected (section operator **AND**) | Radarr/Sonarr tags do not contain `favorites` |
+
+After a tag changed, the container starts Maintainerr's rules at once, so that a heart on the last evening still saves a title. Don't add titles to Maintainerr's collection by hand: neither a heart nor a star can save those.
+
+**Keeping films on the right profile** (`KEEP_MANAGE_PROFILES`). Films that have a Remux file or the `favorites` tag belong on `FAVORITES_TO_PROFILE`, all others on `FAVORITES_FROM_PROFILE`. The container checks this every 15 minutes, never touches a film on any other profile or one with a download on its way, and starts no search.
+
+**Switching it off again:** set `KEEP_MODE=off` and run `keep.py undo`, otherwise Maintainerr still removes the titles tagged `leave-early`.
 
 ## Trakt Content Discovery
 
@@ -725,7 +774,7 @@ cascade-media holds full-admin API keys for Sonarr, Radarr, Seerr, Jellyfin and 
 - Run `validate`: a `✗ Favorites profiles` line means a profile name doesn't match Radarr (it lists the names Radarr has).
 - `… is not in Radarr; skipping` — the movie is matched by TMDB id and isn't in Radarr. It is re-checked every 15 minutes.
 - The heart must belong to a user in `FAVORITES_JELLYFIN_USER_IDS` (default: `JELLYFIN_USER_IDS`).
-- A movie is handled once. `docker exec cascade-media python -u /app/favorites.py status` shows what was already processed; a movie upgraded earlier and moved back by hand is deliberately left alone.
+- Without `KEEP_MODE` a movie is handled once. `docker exec cascade-media python -u /app/favorites.py status` shows what was already processed; a movie upgraded earlier and moved back by hand is deliberately left alone.
 - Upgraded but still the old file: no better release was available at search time. Radarr keeps the movie monitored on the new profile and grabs one when it appears.
 
 **Want to change what season is fully monitored**

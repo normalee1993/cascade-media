@@ -454,7 +454,7 @@ Added in v1.12.0, off by default. Turns a Jellyfin favorite (a per-user flag tha
 | Movie | In Radarr on any other profile (incl. the "to" profile) | Tag added → ledger row `tagged`. Profile, monitoring and files untouched |
 | Movie | Not in Radarr (matched by TMDB id) | Logged, skipped, re-checked after 15 min. No ledger row |
 | Series / Season / Episode | Parent series in Sonarr (matched by TVDB id) | `PUT /series/editor` adds the tag to the series → ledger row `tagged`. Quality profile, monitoring and searches untouched |
-| Anything | Already in the ledger | Nothing — never handled twice, never downgraded, un-hearting does nothing |
+| Anything | Already in the ledger | Nothing: this job handles a title once and never downgrades. A heart that was taken off is `keep.py`'s business, which forgets the ledger row |
 
 **Download priority.** An `upgraded` row starts with `priority_state = pending`. Each pass looks the movie up in Radarr's queue; the record's `downloadId` is the SABnzbd `nzo_id`, which is then raised to `FAVORITES_SAB_PRIORITY` (`priority_state = set`; `low` is the one value that lowers it). A paused job is left alone and looked at again later. The queue is read every pass for the first 30 minutes after an upgrade, then every 5 minutes, for up to 30 days (`expired` after that) — so a release Radarr grabs later through its own RSS sync is still prioritised. The job itself never re-searches (except to retry a search command that failed).
 

@@ -265,7 +265,8 @@ SECTIONS = [
         "id": "favorites", "title": "Favorites",
         "intro": "Heart a title in Jellyfin (web page or phone app) to protect it from cleanup "
                  "tools and, for a movie, upgrade its quality. Needs Radarr under Connections. "
-                 "Removing a heart does nothing; each title is only ever handled once.",
+                 "Each title is handled once; what a removed heart or a star does is set "
+                 "under What stays.",
         "fields": [
             F("FAVORITES_ENABLED", "Enable favorites job", "bool", "false", restart=True),
             F("FAVORITES_DRY_RUN", "Favorites dry run", "bool", "true", restart=True,
