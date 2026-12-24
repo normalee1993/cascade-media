@@ -72,7 +72,17 @@ def connect(busy_ms=30000):
         os.makedirs(folder, exist_ok=True)
     conn = sqlite3.connect(path(), timeout=busy_ms / 1000, check_same_thread=False)
     conn.execute(f"PRAGMA busy_timeout={int(busy_ms)}")
-    conn.execute("PRAGMA journal_mode=WAL")
+    for attempt in range(5):
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            break
+        except sqlite3.OperationalError as e:
+            # Switching a brand-new file to WAL ignores busy_timeout, so several
+            # processes that create it together can hit "database is locked".
+            if attempt == 4 or "locked" not in str(e).lower():
+                conn.close()
+                raise
+            time.sleep(0.1 * (attempt + 1))
     tighten_file_mode(path())
     ensure_schema(conn)
     return conn
