@@ -2005,11 +2005,12 @@ def check_user_progress(conn, user_id, series_by_title, series_by_tvdb, all_seri
 # ============================================================
 # ONE-TIME REPAIR: episodes announced after their season was unlocked
 # ============================================================
-# Up to v1.13.2 an unlock switched on the known episodes but not the season, so
+# Up to v1.13.3 an unlock switched on the known episodes but not the season, so
 # episodes announced later stayed off and were never fetched.
 REPAIR_KEY = "repair:missed-episodes"  # in app_state: the plan, "pending" until all of it is done
 REPAIR_MAX_SEASONS, REPAIR_MAX_EPISODES = 3, 20
-REPAIR_MAX_TRIES = 10  # polls that tried a season (or the alert) and failed
+REPAIR_MAX_TRIES = 10  # polls that tried a season and failed
+REPAIR_ALERT_TRIES = 200  # polls that may try the alert: two days, because the limit on alerts looks back one
 
 
 def _episodes_with_history(series_id, season, session=None):
@@ -2208,7 +2209,7 @@ def repair_missed_episodes(conn):
     if too_many:
         log.warning(f"  {counts['episodes']} missed episodes in {counts['seasons']} seasons are more than "
                     f"expected; nothing was changed")
-        state = {**counts, "repaired": 0, "alert_tries": REPAIR_MAX_TRIES}
+        state = {**counts, "repaired": 0, "alert_tries": REPAIR_ALERT_TRIES}
         db.set_state(conn, REPAIR_KEY, state)  # first: whatever happens to the alert, never look again
         _send_repair_alert(conn, state)
         return

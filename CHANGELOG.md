@@ -19,7 +19,7 @@ Seasons that were unlocked while they were still running now get their later epi
 - Rows of removed shows are also deleted from the list of moved-up episodes.
 
 ### Notes
-- SemVer: PATCH. No new settings, no new tables. 934 unit tests.
+- SemVer: PATCH. No new settings, no new tables. 935 unit tests.
 
 ## [v1.13.3] - 2026-12-24
 

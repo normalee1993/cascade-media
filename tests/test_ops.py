@@ -348,6 +348,24 @@ class VerifyTests(OpsCase):
         self.assertIn("trakt_discovered", self.ops("verify", code=1))
         self.assertIn("trakt_discovered", self.ops("verify", name, code=1))
 
+    def test_boost_marks_of_shows_that_were_gone_before_the_backup_may_go(self):
+        conn = self.live()
+        with conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS processed_series "
+                         "(sonarr_id INTEGER PRIMARY KEY, title TEXT, processed_at TEXT, status TEXT)")
+            conn.execute("CREATE TABLE IF NOT EXISTS episode_boosts (sonarr_id INTEGER, season_number INTEGER, "
+                         "episode_number INTEGER, boosted_at TEXT)")
+            conn.execute("INSERT INTO processed_series VALUES (1, 'Example Show', ?, 'done')", (db.iso(),))
+            conn.executemany("INSERT INTO episode_boosts (sonarr_id, season_number, episode_number, boosted_at) "
+                             "VALUES (?, 7, 1, ?)", [(1, db.iso()), (77, db.iso())])
+        self.backup()
+        with conn:
+            conn.execute("DELETE FROM episode_boosts WHERE sonarr_id = 77")
+        self.ops("verify")
+        with conn:
+            conn.execute("DELETE FROM episode_boosts WHERE sonarr_id = 1")
+        self.assertIn("episode_boosts", self.ops("verify", code=1))
+
     def test_a_table_that_is_gone(self):
         conn = self.live()
         self.backup()

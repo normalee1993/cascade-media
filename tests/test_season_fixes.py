@@ -1402,13 +1402,13 @@ class RepairLimitTests(RepairCase):
         self.repair()
         self.assertEqual(len(self.alerts), 1)
 
-    def test_the_alert_is_given_up_after_ten_polls(self):
+    def test_the_alert_is_given_up_after_two_days_of_polls(self):
         self.shows(21)
         lost = {"webhook": (False, 500), "email": None}
         with patch.object(alerts, "deliver", return_value=lost) as deliver:
             self.repair()
-            self.polls(15)
-        self.assertEqual(deliver.call_count, 10)
+            self.polls(205)
+        self.assertEqual(deliver.call_count, 200)
         self.polls(1)
         self.assertEqual(self.alerts, [])
         self.assertTrue(all(type(n) is int for n in json.loads(self.remembered()[0]).values()))
