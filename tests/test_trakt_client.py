@@ -818,7 +818,7 @@ class RealConnectionTests(TraktCase):
 
     def test_no_encryption(self):
         port = self.listen(b"HTTP/1.1 400 Bad Request\r\n\r\n")
-        self.rests(f"https://127.0.0.1:{port}", 1)
+        self.rests(f"https://127.0.0.1:{port}", 6)
 
     def test_hangs_up_after_the_request(self):
         port = self.listen(b"")

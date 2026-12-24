@@ -136,9 +136,10 @@ def _explain_error(e):
     """(kind, text) for a request without an answer. Only what certainly failed
     before anything was sent counts as offline."""
     reason = getattr(e.args[0], "reason", None) if e.args else None
-    if isinstance(e, requests.exceptions.SSLError):  # encryption can also break after sending
-        why = str(e).lower().replace("_", " ")
-        before_sending = "certificate verify failed" in why or "wrong version number" in why
+    if isinstance(e, requests.exceptions.SSLError):
+        # Encryption can also break after sending, and the wording depends on
+        # the OpenSSL version. Only a refused certificate is clear.
+        before_sending = "certificate verify failed" in str(e).lower().replace("_", " ")
     else:
         before_sending = isinstance(e, (requests.exceptions.ConnectTimeout, requests.exceptions.ProxyError)) \
             or isinstance(reason, requests.packages.urllib3.exceptions.NewConnectionError)
