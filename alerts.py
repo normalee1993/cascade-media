@@ -207,8 +207,11 @@ def notify(conn, key, subject, message, repeat_hours=72, now=None):
     stamp, repeat = db.iso(now), timedelta(hours=repeat_hours)
 
     def claim(state, sent):
-        sent = [when for when in sent if when > db.iso(now - timedelta(hours=24))]
-        if state and state["last"] > db.iso(now - repeat):
+        # A time well after now was written while the clock was wrong. An hour of
+        # leeway, because another process may have claimed this a moment later.
+        latest = db.iso(now + timedelta(hours=1))
+        sent = [when for when in sent if db.iso(now - timedelta(hours=24)) < when <= latest]
+        if state and db.iso(now - repeat) < state["last"] <= latest:
             return state, sent, "quiet"
         if len(sent) >= MAX_PER_DAY:
             return state, sent, "held back"
@@ -269,14 +272,14 @@ def resolve(conn, key, subject=None, message=None):
 
 
 def database_down(problem, now=None):
-    """The database can't even be opened, so nothing in it can remember this
-    alert: a closed connection makes notify() use this process's memory."""
+    """The database can't be opened, read or written, so nothing in it can
+    remember this alert: a closed connection makes notify() use this process's memory."""
     if "locked" in str(problem) or "busy" in str(problem):
         return False  # somebody is writing; the next tick tries again
     nowhere = sqlite3.connect(":memory:")
     nowhere.close()
-    return notify(nowhere, "database", "The database cannot be opened",
-                  f"Cascade Media cannot open or write its database ({redact(problem)}). Until this is fixed, "
+    return notify(nowhere, "database", "The database cannot be used",
+                  f"Cascade Media cannot open, read or write its database ({redact(problem)}). Until this is fixed, "
                   "no new titles are requested and no further episodes are fetched.\n"
                   "The data folder and media_automation.db in it must belong to user 99, group 100, with "
                   "mode 660 for the file. If the file is damaged, restore a backup: see 'Back Up, Check and "

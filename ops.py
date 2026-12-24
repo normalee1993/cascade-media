@@ -329,7 +329,7 @@ def _may_show(field):
 
 def lost_show_rows(saved, live):
     """Compare the tables about shows row by row. Rows of a show that is gone are
-    normal (a note); rows of a show that is still there are a loss."""
+    normal (a note); every other missing row is a loss."""
     problems = []
 
     def rows(conn, table, columns):
@@ -338,13 +338,14 @@ def lost_show_rows(saved, live):
         except sqlite3.OperationalError:  # no such table: reported by the caller
             return set()
 
-    shows = {row[0] for row in rows(live, "processed_series", "sonarr_id")}
+    shows = rows(live, "processed_series", "sonarr_id")
+    removed = {row[0] for row in rows(saved, "processed_series", "sonarr_id") - shows}
     for table, columns in SHRINKS_WITH_SONARR.items():
         before = rows(saved, table, columns)
         missing = before - rows(live, table, columns)
-        lost = [row for row in missing if row[0] in shows]
+        lost = [row for row in missing if row[0] not in removed]
         if lost:
-            problems.append(f"Table {table} lost {len(lost)} rows of shows that are still there")
+            problems.append(f"Table {table} lost {len(lost)} rows of shows that were not removed")
         elif table == "processed_series" and missing and (not shows or len(missing) > max(5, len(before) // 10)):
             problems.append(f"Table {table} lost rows: {len(missing)} of {len(before)} shows are gone")
         elif missing:

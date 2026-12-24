@@ -16,9 +16,9 @@ A safer base for the releases that follow: the container now says when a part of
   - three good runs in a row requested no title;
   - Sonarr, Radarr, Jellyfin, SABnzbd or Seerr has not answered for 3 hours, or refuses the API key (and a second message when it works again);
   - the playback check hung twice within a day, or is switched off;
-  - the database can't be opened or written.
+  - the database can't be opened, read or written.
 
-  They are remembered across restarts: one message, a reminder after three days, at most six a day. The first start after the update sends nothing.
+  All but the last are remembered across restarts: one message, a reminder after three days, at most six a day. The first start after the update sends nothing.
 - **`ops.py`, tools for the data folder:** `backup`, `verify`, `report`, `set`, `restart`, `rehearsal` and `restore`. Backups are safe while the container runs, and neither the screen nor the list inside a backup shows a password or key. See the README's [Back Up, Check and Restore](./README.md#back-up-check-and-restore).
 - **`--dry-run`** for `media_automation.py`, `trakt_discovery.py` and `favorites.py`. It also wins over a `DRY_RUN` value saved in the web GUI, which `docker exec -e DRY_RUN=true` never did.
 - **`discover` has exit codes:** 0 normal, 1 missing setting or unexpected error, 3 database read-only, 4 no watched history readable. Each scheduled run is recorded (new table `job_runs`: time, result, number of requests, no titles).
@@ -55,7 +55,7 @@ A safer base for the releases that follow: the container now says when a part of
 - Going back to v1.13.1 needs no change to the database; it ignores the two new tables.
 
 ### Notes
-- SemVer: PATCH. No new settings. 722 unit tests.
+- SemVer: PATCH. No new settings. 725 unit tests.
 
 ## [v1.13.1] - 2026-12-24
 

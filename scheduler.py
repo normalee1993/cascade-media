@@ -728,22 +728,28 @@ def _alert_tick():
     """Let alerts.tick() look for silent stops, on a connection of its own.
     Whatever goes wrong there must never stop the watchdog."""
     try:
-        with _playback_state_lock:
-            restarts = _recent_restarts()
-            playback = {"restarts": restarts, "disabled": _playback_state["disabled"],
-                        "step": _playback_state["hung" if restarts else "step"]}
+        conn = None
         try:
-            conn = db.connect(busy_ms=5000)
-        except (sqlite3.Error, OSError) as e:
-            log.error(f"The check for silent stops cannot open the database: {redact(e)}")
-            alerts.database_down(e)
-            return
-        try:
-            alerts.resolve(conn, "database", "The database can be used again",
-                           "Cascade Media can open its database again.")
+            try:
+                conn = db.connect(busy_ms=5000)
+                # A damaged or read-only file can still be opened, so write one row.
+                db.set_state(conn, "alerts.probe", db.iso())
+            except (sqlite3.Error, OSError) as e:
+                log.error(f"The check for silent stops cannot use the database: {redact(e)}")
+                alerts.database_down(e)
+                return
+            if alerts.resolve(conn, "database", "The database can be used again",
+                              "Cascade Media can read and write its database again."):
+                with _playback_state_lock:  # without a database the loop could only restart
+                    _playback_state["restarts"] = []
+            with _playback_state_lock:
+                restarts = _recent_restarts()
+                playback = {"restarts": restarts, "disabled": _playback_state["disabled"],
+                            "step": _playback_state["hung" if restarts else "step"]}
             alerts.tick(conn, media_automation, playback=playback)
         finally:
-            conn.close()
+            if conn is not None:
+                conn.close()
     except Exception as e:
         log.error(f"The check for silent stops failed: {redact(e)}", exc_info=True)
 

@@ -513,7 +513,7 @@ Rules that keep an older image able to open a newer database: only `CREATE … I
 | `discovery-silent` | Discovery is on, `DRY_RUN` is off, and no run finished successfully in the last 26 hours. Switching discovery on or `DRY_RUN` off starts the 26 hours again | `No new titles since <date>` |
 | `discovery-empty` | Discovery is on, `DRY_RUN` is off, and the last 3 good runs all requested nothing | `The nightly search asked for nothing` |
 | `service-<name>` | Sonarr, Radarr, Jellyfin, SABnzbd or Seerr gave no good answer for 3 hours; a refused key counts too | `<Name> has not answered for 3 hours`, later `Working again: <Name>` |
-| `database` | The database can't be opened or written at all (remembered in memory only) | `The database cannot be opened` |
+| `database` | The database can't be opened, read or written (remembered in memory only, so a restart sends it again). No other check runs meanwhile | `The database cannot be used`, later `The database can be used again` |
 | `playback-loop` | Two or more restarts of the playback loop within 24 hours, or the loop is switched off | `The playback check hangs` |
 
 Each service that is configured gets one small GET (5 s, no retry). After the first start the clock begins at the first tick, so an update never sends a message by itself. Time in which nobody looked does not count: after a gap of more than an hour a service that was already failing gets its 3 hours again, after more than 26 hours the discovery clock starts again too. Alerts that are already open stay open. The texts contain no titles and no names of people.
@@ -524,7 +524,7 @@ Operator commands, standard library only. Run them with `docker exec cascade-med
 | Command | Effect |
 |---|---|
 | `backup LABEL` | A backup set in `<data>/backups/<UTC time>_<label>/`: database (SQLite's own backup, then checked), `gui_settings.json`, `manifest.json` (version, rows per table, non-secret settings). Keeps the newest 14 |
-| `verify [SET]` | Read-only: database check, tables that lost rows, settings that differ. Exit code 1 if it finds any of these, also after a setting was changed on purpose. Rows of a show that was removed from Sonarr are only a note, unless more than a tenth of all shows are gone |
+| `verify [SET]` | Read-only: database check, tables that lost rows, settings that differ. Exit code 1 if it finds any of these, also after a setting was changed on purpose. Rows of a show that was removed from Sonarr are only a note, unless every show is gone, or more than five and more than a tenth of them |
 | `report [--hours 26]` | Read-only: version, runs, open alerts, counts |
 | `set KEY=VALUE …` | Saves settings through the GUI's own API; `KEY=` saves an empty value, `--reset KEY` goes back to `.env` |
 | `restart` | Asks the GUI for a restart and waits until the health check answers |
@@ -701,7 +701,7 @@ key TEXT PRIMARY KEY, value TEXT, updated_at TEXT
 -- value: JSON
 -- "alert:<key>"    what was sent: {"first", "last", "sent"}
 -- "alerts.since"   when the check for silent stops ran for the first time
--- "alerts.last-tick"   when it ran last
+-- "alerts.last-tick", "alerts.probe"   when it ran last, and its test write
 -- "alerts.discovery-off"   from when the 26 hours count again (discovery off, dry run, or a long gap)
 -- "alerts.sent"    times of the alerts of the last 24 hours (for the limit of 6)
 -- "service:<name>" last good and first bad answer: {"ok", "down", "problem"}

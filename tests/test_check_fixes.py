@@ -138,6 +138,18 @@ class NobodyLooked(TickCase):
             self.tick(hours=0.5)
         self.assertEqual(len([s for s in self.subjects() if s.startswith("No new titles")]), 1)
 
+    def test_reminders_and_the_daily_limit_survive_a_wrong_clock(self):
+        self.down = {name: self.DOWN for name in ("sonarr", "radarr", "jellyfin", "sabnzbd", "seerr")}
+        for _ in range(14):
+            self.tick(hours=0.25)
+        right = self.now
+        self.now = right + timedelta(days=400)
+        self.tick()
+        self.now = right
+        self.sent.clear()
+        self.tick(hours=0.25)
+        self.assertGreaterEqual(len(self.sent), 5)
+
     def test_an_open_alert_stays_open_over_a_gap(self):
         self.down = {"sonarr": self.DOWN}
         for _ in range(14):
@@ -178,7 +190,7 @@ class UnwritableDatabase(unittest.TestCase):
              patch.dict(scheduler._playback_state, {"disabled": True}):
             scheduler._alert_tick()
             scheduler._alert_tick()
-        self.assertEqual([c.args[0] for c in sent.call_args_list], ["The playback check hangs"])
+        self.assertEqual([c.args[0] for c in sent.call_args_list], ["The database cannot be used"])
 
     def test_a_folder_that_cannot_be_written_is_reported_once_and_cleared(self):
         folder = os.path.dirname(self.path)
@@ -188,17 +200,38 @@ class UnwritableDatabase(unittest.TestCase):
         with patch.object(alerts, "deliver", return_value={"webhook": (True, 204), "email": None}) as sent, \
              patch.object(alerts, "SERVICES", ()), patch.dict(os.environ, {"TRAKT_DISCOVERY_ENABLED": "false"}), \
              patch.dict(scheduler._playback_state, {"disabled": False}):
-            for breakage in ("folder", "file"):
+            scheduler._alert_tick()              # the new tables are there
+            for breakage in ("folder", "file", "read-only"):
                 with self.subTest(breakage):
                     sent.reset_mock()
-                    os.chmod(folder, 0o500) if breakage == "folder" else os.chmod(self.path, 0o000)
+                    if breakage == "folder":
+                        os.chmod(folder, 0o500)
+                    else:
+                        os.chmod(self.path, 0o000 if breakage == "file" else 0o400)
+                    with scheduler._playback_state_lock:  # the loop dies without a database
+                        scheduler._playback_state["restarts"] = [db.iso(), db.iso()]
                     scheduler._alert_tick()
                     scheduler._alert_tick()
                     os.chmod(folder, 0o700)
                     os.chmod(self.path, 0o600)
                     scheduler._alert_tick()
                     self.assertEqual([c.args[0] for c in sent.call_args_list],
-                                     ["The database cannot be opened", "The database can be used again"])
+                                     ["The database cannot be used", "The database can be used again"])
+
+    def test_a_damaged_page_is_reported_although_the_file_opens(self):
+        alerts._memory.clear()
+        self.addCleanup(alerts._memory.clear)
+        conn = db.connect()
+        root, size = (conn.execute("SELECT rootpage FROM sqlite_master WHERE name = 'app_state'").fetchone()[0],
+                      conn.execute("PRAGMA page_size").fetchone()[0])
+        conn.close()
+        with open(self.path, "r+b") as f:
+            f.seek((root - 1) * size)
+            f.write(b"\xff" * size)
+        db.connect().close()                     # still opens
+        with patch.object(alerts, "deliver", return_value={"webhook": (True, 204), "email": None}) as sent:
+            scheduler._alert_tick()
+        self.assertEqual([c.args[0] for c in sent.call_args_list], ["The database cannot be used"])
 
     def test_a_busy_database_is_no_alert(self):
         with patch.object(db, "connect", side_effect=sqlite3.OperationalError("database is locked")), \
@@ -257,6 +290,16 @@ class RestoreKeepsTheSignIn(_Restore):
         with conn:
             conn.execute("DELETE FROM unlocked_seasons WHERE season_number = 2")
         self.assertIn("unlocked_seasons lost 1 rows", self.ops("verify", code=1))
+
+    def test_lost_seasons_of_a_show_that_was_never_set_up_are_a_loss(self):
+        with patch.object(ma, "DB_PATH", self.path):
+            ma.init_db().close()
+        conn = self.live()
+        ma.mark_season_unlocked(conn, 9, 1, "tester")
+        self.backup()
+        with conn:
+            conn.execute("DELETE FROM unlocked_seasons")
+        self.ops("verify", code=1)
 
 
 # Only the new tests, not the inherited ones a second time.
