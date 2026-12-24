@@ -68,6 +68,49 @@ class NetworkFilterTests(unittest.TestCase):
         self.assertIsNone(reason)
 
 
+class StatusBypassTests(unittest.TestCase):
+    """A highly rated ended show may pass the status filter, and only that one."""
+
+    ENDED = {"status": "Ended", "type": "Scripted", "number_of_seasons": 3, "number_of_episodes": 24,
+             "original_language": "en", "networks": [{"name": "FX"}]}
+
+    def outcome(self, details, rating=9.0, source="recommended"):
+        """What process_discovered_item() records or requests for one show."""
+        item = {"show": {"title": "Example Show", "year": 2024, "rating": rating, "votes": 5000,
+                         "ids": {"trakt": 1, "tmdb": 2}}}
+        done = []
+        with patch.multiple(trakt_discovery, TMDB_API_KEY="test-key", TMDB_ALLOWED_SHOW_STATUS=["Returning Series"],
+                            TMDB_DISALLOWED_NETWORKS=["Netflix"], TMDB_EXCLUDE_SHOW_TYPES=["Reality"],
+                            TMDB_ALLOWED_NETWORKS=[], TMDB_DISALLOWED_PROVIDERS=["Hulu"], TMDB_MAX_SEASONS=5,
+                            TMDB_MAX_EPISODES=0, TMDB_ORIGINAL_LANGUAGE=["en"], TRAKT_YEARS="", TRAKT_LANGUAGES=[],
+                            TRAKT_GENRES=[], TRAKT_EXCLUDE_GENRES=[], FILTER_CONTENT_RATINGS=[],
+                            FILTER_EXCLUDE_CONTENT_RATINGS=[], DRY_RUN=False,
+                            TRAKT_PREMIUM_BYPASS_ENABLED=True, TRAKT_PREMIUM_BYPASS_MIN_RATING=8.0,
+                            TRAKT_PREMIUM_BYPASS_LISTS=["recommended"], TRAKT_PREMIUM_BYPASS_FILTERS=["status"],
+                            is_already_discovered=lambda *a: False,
+                            fetch_tmdb_details=lambda *a: details,
+                            fetch_tmdb_watch_providers=lambda *a: details.get("providers", []),
+                            check_seerr_status=lambda *a: False, record_request=lambda *a: None,
+                            request_via_seerr=lambda *a: done.append("requested") or True,
+                            record_discovered=lambda conn, kind, trakt, tmdb, title, src, action, *a: done.append(action)):
+            trakt_discovery.process_discovered_item(None, item, "show", source, 0, 10, {"show": set()})
+        return done[0]
+
+    def test_only_the_status_is_bypassed(self):
+        for change, expected in (({}, "requested"),
+                                 ({"networks": [{"name": "Netflix"}]}, "skipped_disallowed_network"),
+                                 ({"providers": ["Hulu"]}, "skipped_disallowed_provider"),
+                                 ({"type": "Reality"}, "skipped_show_type"),
+                                 ({"number_of_seasons": 9}, "skipped_too_many_seasons"),
+                                 ({"original_language": "ko"}, "skipped_original_language")):
+            with self.subTest(change=change):
+                self.assertEqual(self.outcome({**self.ENDED, **change}), expected)
+
+    def test_without_the_bypass_the_status_counts(self):
+        self.assertEqual(self.outcome(self.ENDED, rating=7.5), "skipped_show_status")
+        self.assertEqual(self.outcome(self.ENDED, source="trending"), "skipped_show_status")
+
+
 class ProviderFilterTests(unittest.TestCase):
     """TMDB_DISALLOWED_PROVIDERS — the Watch Providers filter (2026-05-11 structural fix).
 

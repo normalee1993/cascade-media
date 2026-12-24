@@ -650,7 +650,7 @@ Both filters are **shows only** — movies are deliberately excluded because the
 
 Both filters run if both are set. Either skip wins. Skip reasons recorded in `trakt_discovered.action`: `skipped_disallowed_network` and `skipped_disallowed_provider` respectively.
 
-Premium bypass (`TRAKT_PREMIUM_BYPASS_FILTERS`) is not meant to apply to either — subscription overlap isn't quality-dependent. **Known fault:** `check_tmdb_filters()` stops at the first filter that fails. A show that fails the *status* filter and passes through the bypass is therefore not checked against the filters after it: show type, networks, providers, seasons and original language.
+Premium bypass (`TRAKT_PREMIUM_BYPASS_FILTERS`) applies to neither: subscription overlap isn't quality-dependent. A show whose *status* is bypassed is still checked against every other filter (until v1.13.4 the filters after the status were skipped for it).
 
 ---
 
