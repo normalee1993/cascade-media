@@ -25,6 +25,7 @@ from datetime import datetime, timedelta, timezone
 import alerts
 import db
 import taste_profile
+import trakt_client
 from security_utils import (clamp_retry_after, jellyfin_auth_headers, redact, redact_exception,
                             same_host_redirect,
                             sanitize_prompt_text, tighten_file_mode, write_private_file)
@@ -75,8 +76,6 @@ def parse_env_list(key, default=""):
 
 # Trakt API
 TRAKT_CLIENT_ID = os.getenv("TRAKT_CLIENT_ID", "")
-TRAKT_CLIENT_SECRET = os.getenv("TRAKT_CLIENT_SECRET", "")
-TRAKT_BASE_URL = "https://api.trakt.tv"
 # Trakt sends long lists in pages. 250 is its largest page; it may send fewer.
 TRAKT_PAGE_SIZE = 250
 TRAKT_MAX_PAGES = 400  # runaway guard (100,000 items)
@@ -345,21 +344,16 @@ def _api_request_with_retry(method, url, headers, max_retries=3, **kwargs):
     return None
 
 
-def trakt_get(endpoint, params=None, auth_required=False, conn=None):
-    """GET request to Trakt API."""
-    headers = {
-        "Content-Type": "application/json",
-        "trakt-api-version": "2",
-        "trakt-api-key": TRAKT_CLIENT_ID,
-    }
+def trakt_get(endpoint, params=None, auth_required=False, conn=None, token=None):
+    """GET request to Trakt API. `token` is used as it is; auth_required takes
+    the stored sign-in and renews it when it is due."""
     if auth_required and conn:
         token = get_valid_token(conn)
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
-        else:
+        if not token:
             log.warning("Auth required but no valid token available")
             return None
-    return _api_request_with_retry(requests.get, f"{TRAKT_BASE_URL}{endpoint}", headers, params=params)
+    return _api_request_with_retry(requests.get, f"{trakt_client.API_URL}{endpoint}",
+                                   trakt_client.headers(token), params=params)
 
 
 def trakt_get_all(endpoint, params=None, auth_required=False, conn=None):
@@ -387,16 +381,6 @@ def trakt_get_all(endpoint, params=None, auth_required=False, conn=None):
         previous = batch
     log.error(f"Trakt list {endpoint} did not end after {TRAKT_MAX_PAGES} pages")
     return None
-
-
-def trakt_post(endpoint, data=None, headers_override=None):
-    """POST request to Trakt API."""
-    headers = headers_override or {
-        "Content-Type": "application/json",
-        "trakt-api-version": "2",
-        "trakt-api-key": TRAKT_CLIENT_ID,
-    }
-    return _api_request_with_retry(requests.post, f"{TRAKT_BASE_URL}{endpoint}", headers, json=data)
 
 
 def _alert_cfg():
@@ -674,25 +658,14 @@ def init_db():
 # OAUTH - DEVICE CODE FLOW
 # ============================================================
 def save_tokens(conn, token_data):
-    """Save OAuth tokens to database."""
-    now = datetime.now(timezone.utc)
-    expires_at = (now + timedelta(seconds=token_data["expires_in"])).isoformat()
-    now = now.isoformat()
-
-    conn.execute("""
-        INSERT OR REPLACE INTO trakt_tokens (id, access_token, refresh_token, expires_at, created_at)
-        VALUES (1, ?, ?, ?, ?)
-    """, (token_data["access_token"], token_data["refresh_token"], expires_at, now))
-    conn.commit()
-    log.info(f"Tokens saved (expires: {expires_at})")
+    """Store the tokens of a new sign-in."""
+    trakt_client.save_sign_in(conn, token_data)
+    log.info("Trakt sign-in saved")
 
 
 def load_tokens(conn):
-    """Load OAuth tokens from database. Returns dict or None."""
-    row = conn.execute("SELECT access_token, refresh_token, expires_at FROM trakt_tokens WHERE id = 1").fetchone()
-    if row:
-        return {"access_token": row[0], "refresh_token": row[1], "expires_at": row[2]}
-    return None
+    """The stored sign-in as a dict, or None."""
+    return trakt_client.load_tokens(conn)
 
 
 def check_db_writable(conn):
@@ -700,7 +673,7 @@ def check_db_writable(conn):
 
     The 2026-05-22 incident: bind-mounted DB was root-owned, container ran as
     uid 99. SQLite opened read-only and the readonly state only surfaced inside
-    refresh_access_token's save_tokens call — by which point Trakt had already
+    the renewal of the Trakt sign-in — by which point Trakt had already
     rotated the refresh_token server-side, so the new token was lost. This probe
     surfaces the readonly state loudly before any state can be consumed.
     """
@@ -726,122 +699,40 @@ def check_db_writable(conn):
 
 
 def refresh_access_token(conn, refresh_token):
-    """Refresh the Trakt access token."""
-    log.info("Refreshing Trakt access token...")
-    data = {
-        "refresh_token": refresh_token,
-        "client_id": TRAKT_CLIENT_ID,
-        "client_secret": TRAKT_CLIENT_SECRET,
-        "redirect_uri": "urn:ietf:wg:oauth:2.0:oob",
-        "grant_type": "refresh_token",
-    }
-    try:
-        resp = requests.post(f"{TRAKT_BASE_URL}/oauth/token", json=data, timeout=30)
-        resp.raise_for_status()
-        token_data = resp.json()
-    except requests.exceptions.RequestException as e:
-        log.error(f"Token refresh failed: {e}")
-        _send_alert_once(
-            "refresh_failed_alert_fired",
-            f"Trakt token refresh FAILED: {e}\n"
-            "If the token is expired, re-authenticate with:\n"
-            "  docker exec cascade-media python -u /app/trakt_discovery.py auth",
-        )
-        return None
-
-    # Trakt has now rotated the refresh_token server-side. If save_tokens fails
-    # (readonly DB, disk full, etc.) the new token is lost in memory AND the old
-    # one is invalid — we're locked out until manual re-auth. This is exactly
-    # the silent failure that bit production on 2026-05-22.
-    try:
-        save_tokens(conn, token_data)
-    except Exception as e:
-        log.error(
-            f"Got refreshed token from Trakt but COULD NOT SAVE locally: {e}. "
-            "The old refresh_token is now invalid server-side AND the new one is lost."
-        )
-        _send_alert_once(
-            "refresh_failed_alert_fired",
-            f"Trakt refresh persistence FAILED: {e}\n"
-            "Trakt rotated tokens server-side but local save failed (DB readonly?).\n"
-            "Re-authenticate with:\n"
-            "  docker exec cascade-media python -u /app/trakt_discovery.py auth",
-            subject="Token persistence failure",
-        )
-        return None
-
-    log.info("Token refreshed successfully")
-    return token_data["access_token"]
+    """Renew the sign-in the caller has read. The new access token, or None if
+    there is none (trakt_client has told the user why)."""
+    trakt_client.renew(conn)
+    tokens = load_tokens(conn)
+    return tokens["access_token"] if tokens and tokens["refresh_token"] != refresh_token else None
 
 
 def get_valid_token(conn):
-    """Get a valid access token, refreshing if needed. Cached per process run."""
-    # Return cached token if still fresh
+    """A usable access token, renewed when it is due, or None. Cached per process run."""
     if _token_cache.get("token") and _token_cache.get("cached_at"):
         age = (datetime.now(timezone.utc) - _token_cache["cached_at"]).total_seconds()
         if age < TOKEN_CACHE_TTL_SECONDS:
             return _token_cache["token"]
 
-    tokens = load_tokens(conn)
-    if not tokens:
-        msg = (
-            "Trakt tokens MISSING from database — discovery is halted. Re-authenticate with:\n"
-            "  docker exec cascade-media python -u /app/trakt_discovery.py auth"
-        )
-        log.error(msg)
-        if not _token_cache.get("missing_alert_fired"):
-            _send_alert_webhook(msg)
-            _token_cache["missing_alert_fired"] = True
-        return None
-
-    expires_at = datetime.fromisoformat(tokens["expires_at"])
-    now = datetime.now(timezone.utc)
-    days_left = (expires_at - now).days
-
-    # Log-only expiry warnings (routine — not actionable failures, no webhook)
-    # Thresholds tuned for Trakt's 7-day access token lifecycle
-    if 0 < days_left <= 1:
-        log.error(f"Trakt token expires in {days_left} days — auto-refresh will attempt soon")
-    elif days_left <= 3:
-        log.warning(f"Trakt token expires in {days_left} days — will auto-refresh soon")
-
-    # Refresh if within 3 days of expiry. Trakt issues 7-day tokens; with the
-    # daily scheduler this gives 3 retry opportunities before expiry. Was 2 days
-    # pre-2026-05-24 incident — bumped to 3 after one cycle silently no-op'd
-    # (Trakt rotated the refresh_token but local save failed), leaving only one
-    # retry that hit a stale-refresh-token 400.
-    if now >= expires_at - timedelta(days=3):
-        refreshed = refresh_access_token(conn, tokens["refresh_token"])
-        if refreshed:
-            _token_cache["token"] = refreshed
-            _token_cache["cached_at"] = datetime.now(timezone.utc)
-            return refreshed
-        if now >= expires_at:
-            msg = (
-                "Trakt token EXPIRED and refresh FAILED. Re-authenticate with:\n"
-                "  docker exec cascade-media python -u /app/trakt_discovery.py auth"
-            )
-            log.error(msg)
-            _send_alert_once("expired_alert_fired", msg)
-            return None
-
-    token = tokens["access_token"]
-    _token_cache["token"] = token
-    _token_cache["cached_at"] = datetime.now(timezone.utc)
+    token = trakt_client.get_token(conn)
+    if token:
+        _token_cache["token"] = token
+        _token_cache["cached_at"] = datetime.now(timezone.utc)
     return token
 
 
 def init_device_auth(conn):
     """Start Trakt device code OAuth flow."""
     if not TRAKT_CLIENT_ID:
-        log.error("TRAKT_CLIENT_ID not set. Create an app at https://trakt.tv/oauth/applications")
+        log.error(f"No Trakt client ID. Create an app at {trakt_client.APPS_PAGE} and save its client ID on the "
+                  "settings page (or set TRAKT_CLIENT_ID)")
         return False
 
     log.info("Starting Trakt device code authentication...")
-    data = {"client_id": TRAKT_CLIENT_ID}
     try:
-        resp = requests.post(f"{TRAKT_BASE_URL}/oauth/device/code", json=data, timeout=30)
-        resp.raise_for_status()
+        resp = trakt_client.auth_post("/oauth/device/code", {})
+        if resp.status_code != 200:
+            log.error(f"Trakt gave no sign-in code: {trakt_client.explain(resp)[1]}")
+            return False
         device_data = resp.json()
     except requests.exceptions.RequestException as e:
         log.error(f"Failed to get device code: {e}")
@@ -864,21 +755,20 @@ def init_device_auth(conn):
 
 def poll_device_token(conn, device_code, interval, expires_in):
     """Poll for device token approval."""
-    data = {
-        "code": device_code,
-        "client_id": TRAKT_CLIENT_ID,
-        "client_secret": TRAKT_CLIENT_SECRET,
-    }
     deadline = time.time() + expires_in
 
     while time.time() < deadline:
         time.sleep(interval)
         try:
-            resp = requests.post(f"{TRAKT_BASE_URL}/oauth/device/token", json=data, timeout=30)
+            resp = trakt_client.auth_post("/oauth/device/token", {"code": device_code})
 
             if resp.status_code == 200:
-                token_data = resp.json()
-                save_tokens(conn, token_data)
+                try:
+                    save_tokens(conn, resp.json())
+                except (sqlite3.Error, OSError, ValueError, KeyError, TypeError) as e:
+                    log.error(f"Trakt approved the code but the sign-in could not be saved ({type(e).__name__}). "
+                              "Check that the data folder is writable, then start again")
+                    return False
                 log.info("Authentication successful!")
                 return True
             elif resp.status_code == 400:
@@ -895,6 +785,9 @@ def poll_device_token(conn, device_code, interval, expires_in):
                 return False
             elif resp.status_code == 418:
                 log.error("User denied the request")
+                return False
+            elif resp.status_code in (401, 403):
+                log.error(f"Trakt refused: {trakt_client.explain(resp)[1]}")
                 return False
             elif resp.status_code == 429:
                 # Slow down
@@ -2004,7 +1897,8 @@ def discover_content(conn):
     """Main discovery orchestrator. Loops through configured lists and media types.
     Returns the number of requests, or None if the settings do not allow a run."""
     if not TRAKT_CLIENT_ID:
-        log.error("TRAKT_CLIENT_ID not set. Cannot discover content.")
+        log.error("No Trakt client ID, so nothing can be discovered. Save it on the settings page "
+                  "(or set TRAKT_CLIENT_ID)")
         return None
 
     if not SEERR_URL or not SEERR_API_KEY:
@@ -2075,26 +1969,23 @@ def cmd_status(conn):
     # Token status
     tokens = load_tokens(conn)
     if tokens:
-        expires_at = datetime.fromisoformat(tokens["expires_at"])
-        now = datetime.now(timezone.utc)
-        days_left = (expires_at - now).days
-        if now < expires_at:
-            print(f"Token: Valid ({days_left} days until expiry)")
-            if days_left <= 1:
-                print(f"  !! DANGER: expires in {days_left} days — re-auth may be needed soon")
-                print(f"  Run: docker exec cascade-media python -u /app/trakt_discovery.py auth")
-            elif days_left <= 3:
-                print(f"  Warning: expires in {days_left} days (auto-refresh will trigger soon)")
+        end = f"{tokens['expires_at'][:16].replace('T', ' ')} UTC"
+        left = trakt_client.time_left(tokens)
+        if left > timedelta(0):
+            print(f"Token: Valid until {end} ({left.days} days left)")
+            if left <= trakt_client.RENEW_BEFORE:
+                print("  The next search for new titles renews it")
         else:
-            print("Token: EXPIRED — run 'auth' to re-authenticate")
-            print("  Run: docker exec cascade-media python -u /app/trakt_discovery.py auth")
+            print(f"Token: EXPIRED on {end}")
+            print("  The next search for new titles tries to renew it. If that does not work,")
+            print(f"  {trakt_client.RECONNECT}")
         row = conn.execute("SELECT created_at FROM trakt_tokens WHERE id = 1").fetchone()
         if row and row[0]:
             last_refreshed = row[0][:19].replace("T", " ") + " UTC"
-            print(f"  Last refreshed: {last_refreshed}")
+            print(f"  Last renewed: {last_refreshed}")
     else:
-        print("Token: Not configured — run 'auth' to authenticate")
-        print("  Run: docker exec cascade-media python -u /app/trakt_discovery.py auth")
+        print("Token: Not connected")
+        print(f"  To connect, {trakt_client.CONNECT}")
 
     # Discovery stats
     row = conn.execute("SELECT COUNT(*) FROM trakt_discovered").fetchone()
@@ -2272,27 +2163,28 @@ def _note_cleartext_urls():
 
 
 def _probe_trakt(conn, results):
-    """Required. Token presence/validity + an authed ping."""
+    """Required. The stored sign-in as it is, plus a question to Trakt with it.
+    Never renews: a test must not spend the renewal token."""
     try:
         tokens = load_tokens(conn)
         if not tokens:
-            _validate_print_fail("Trakt", "no tokens in database — run 'auth'")
+            _validate_print_fail("Trakt", f"not connected. To connect, {trakt_client.CONNECT}")
             results["required_fail"] = True
             return
-        expires_at = datetime.fromisoformat(tokens["expires_at"])
-        now = datetime.now(timezone.utc)
-        days_left = (expires_at - now).days
-        if now >= expires_at:
-            _validate_print_fail("Trakt", "token EXPIRED — run 'auth' to re-authenticate")
+        left = trakt_client.time_left(tokens)
+        end = f"{tokens['expires_at'][:16].replace('T', ' ')} UTC"
+        if left <= timedelta(0):
+            _validate_print_fail("Trakt", f"the sign-in EXPIRED on {end}. The next search for new titles tries to "
+                                          f"renew it. If that does not work, {trakt_client.RECONNECT}")
             results["required_fail"] = True
             return
-        # Authed ping — confirms the token is actually accepted, not just unexpired.
-        resp = trakt_get("/sync/last_activities", auth_required=True, conn=conn)
+        # Confirms that Trakt accepts the token, not just that it is unexpired.
+        resp = trakt_get("/sync/last_activities", token=tokens["access_token"])
         if resp is None:
-            _validate_print_fail("Trakt", "authed ping failed (no valid token / API error)")
+            _validate_print_fail("Trakt", "it gave no usable answer to a question with the stored sign-in")
             results["required_fail"] = True
             return
-        _validate_print_ok("Trakt", f"token valid ({days_left} days until expiry)")
+        _validate_print_ok("Trakt", f"sign-in accepted, valid until {end} ({left.days} days left)")
     except Exception as e:
         _validate_print_fail("Trakt", f"{type(e).__name__}: {e}")
         results["required_fail"] = True

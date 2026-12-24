@@ -187,6 +187,7 @@ pre.output .fail { color: var(--err); }
 .trakt-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .trakt-head h2 { margin: 0; font-size: 16px; }
 .trakt p { margin: 10px 0 0; color: var(--muted); max-width: 62ch; }
+.trakt .trakt-notice { font-size: 12px; }
 .trakt .trakt-actions { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
 .pill { padding: 2px 11px; border-radius: 20px; border: 1px solid var(--line); font-size: 13px; font-weight: 600; white-space: nowrap; }
 .pill.ok { border-color: var(--ok); color: var(--ok); }
