@@ -4,21 +4,84 @@
 The scheduler starts this script after every poll, as its own process with a
 time limit, so that a slow Trakt can not hold up hearts or playback. A step that
 fails is logged and the next one still runs. Two of these at once do each job
-only once (db.claim_every).
+only once (db.claim_every, and a lock per step while it runs).
+
+Usage: python housekeeping.py [run]
 """
 
-STEPS = ()  # (name, seconds between two runs or 0 for every time, time limit in seconds, fn(conn))
+import logging
+import os
+import sys
+import traceback
+
+import db
+import media_automation as ma
+import settings
+import trakt_ratings
+from security_utils import redact
+
+log = logging.getLogger("housekeeping")
+
+
+def _stars(conn):
+    """The stars on Trakt; nobody needs them while KEEP_MODE is off."""
+    if settings.value("KEEP_MODE") == "off":
+        return "not due"
+    return "ok" if trakt_ratings.sync(conn) else "failed"
+
+
+def _prune(conn):
+    db.prune(conn)
+
+
+STEPS = (  # (name, seconds between two runs or 0 for every time, time limit in seconds, fn(conn))
+    ("stars", 0, 60, _stars),
+    ("prune", 24 * 3600, 30, _prune),
+)
+
+
+def _run_step(conn, name, every, limit, fn):
+    """"ok", "failed" or "not due". fn may answer with one of these words itself;
+    its service calls get `limit` seconds in total."""
+    with db.lock(f"housekeeping-{name}") as mine:
+        if not mine or (every and not db.claim_every(conn, f"housekeeping:{name}", every)):
+            return "not due"
+        with ma.call_policy(limit):
+            answer = fn(conn)
+        return answer if answer in ("failed", "not due") else "ok"
 
 
 def run(conn, steps=None):
     """Run what is due. Returns {name: "ok" | "failed" | "not due"}."""
-    raise NotImplementedError
+    out = {}
+    for name, every, limit, fn in STEPS if steps is None else steps:
+        try:
+            out[name] = _run_step(conn, name, every, limit, fn)
+        except Exception:
+            log.error(f"Housekeeping: the step '{name}' failed: {redact(traceback.format_exc())}")
+            out[name] = "failed"
+        finally:
+            if conn.in_transaction:  # never hand half a step's work to the next one
+                conn.rollback()
+    return out
 
 
 def main(argv):
-    raise NotImplementedError
+    os.umask(0o007)
+    args = [a for a in argv[1:] if a != "--dry-run"]  # the flag is handled by webui/overlay.py
+    if args not in ([], ["run"]):
+        print("Usage: python housekeeping.py [run]   # do the small background jobs that are due")
+        return 0 if args[0] in ("help", "--help", "-h") else 2
+    try:
+        conn = db.connect()
+    except Exception as e:
+        log.error(f"Housekeeping can not use the database: {redact(e)}")
+        return 1
+    try:
+        return 1 if "failed" in run(conn).values() else 0
+    finally:
+        conn.close()
 
 
 if __name__ == "__main__":
-    import sys
     sys.exit(main(sys.argv))

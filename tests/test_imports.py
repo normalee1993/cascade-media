@@ -60,11 +60,28 @@ class SourceTests(unittest.TestCase):
         self.assertIn("trakt_discovery", imports("tests/test_alerts.py"))
 
     def test_media_automation_is_at_the_bottom(self):
-        self.assertNever("media_automation.py", "scheduler", "favorites", "trakt_discovery")
+        self.assertNever("media_automation.py", "scheduler", "favorites", "trakt_discovery", "keep", "trakt_ratings",
+                         "maintainerr", "people", "housekeeping")
+
+    def test_the_hearts_job_does_not_know_keep(self):
+        self.assertNever("favorites.py", "keep", "trakt_ratings", "maintainerr", "people", "housekeeping")
+
+    def test_housekeeping_is_only_ever_a_process_of_its_own(self):
+        for module in OURS - {"housekeeping", "webui"}:
+            self.assertNever(f"{module}.py", "housekeeping")
+
+    def test_only_housekeeping_asks_trakt_for_stars(self):
+        """The 45-second loop reads the table and never waits for Trakt."""
+        for path in ("keep.py", "scheduler.py", "trakt_discovery.py"):
+            with open(os.path.join(ROOT, path), encoding="utf-8") as f:
+                calls = {node.attr for node in ast.walk(ast.parse(f.read())) if isinstance(node, ast.Attribute)}
+            self.assertNotIn("sync", calls, path)
+        self.assertNever("keep.py", "trakt_client")
+        self.assertNever("people.py", "media_automation", "trakt_client")
 
     def test_the_scheduler_process_never_loads_discovery(self):
         files = ["scheduler.py", "favorites.py", "alerts.py", "db.py", "settings.py", "media_automation.py",
-                 "trakt_client.py"]
+                 "trakt_client.py", "keep.py", "trakt_ratings.py", "maintainerr.py", "people.py", "housekeeping.py"]
         files += [os.path.relpath(p, ROOT) for p in glob.glob(os.path.join(ROOT, "webui", "*.py"))]
         for path in files:
             self.assertNever(path, "trakt_discovery")
@@ -99,7 +116,8 @@ class ProcessTests(unittest.TestCase):
 
     def test_importing_does_not_touch_the_data_folder(self):
         """DB_PATH points to a folder that can not be made; an import must not care."""
-        for module in ("db", "settings", "alerts", "ops", "version", "trakt_client"):
+        for module in ("db", "settings", "alerts", "ops", "version", "trakt_client", "trakt_ratings", "people",
+                       "maintainerr", "keep", "housekeeping"):
             self.assertIn(module, loaded(f"import {module}"))
 
 

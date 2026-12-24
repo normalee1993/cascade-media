@@ -24,6 +24,7 @@ from datetime import datetime, timedelta, timezone
 
 import alerts
 import db
+import settings
 import taste_profile
 import trakt_client
 from security_utils import (clamp_retry_after, jellyfin_auth_headers, redact, redact_exception,
@@ -2374,6 +2375,11 @@ def _probe_favorites(results):
     if not report:
         results["optional_unset"].append("Favorites job (FAVORITES_ENABLED=false)")
         return
+    _print_report(report)
+
+
+def _print_report(report):
+    """Print the (level, label, detail) lines of a module's validation_report()."""
     for level, label, detail in report:
         if level == "ok":
             _validate_print_ok(label, detail)
@@ -2381,6 +2387,30 @@ def _probe_favorites(results):
             _validate_print_fail(label, detail)
         else:
             print(f"! {label}: {_redact_secrets(detail)}")
+
+
+def _probe_keep(results):
+    """Optional. Stars and removed hearts, read-only; the checks live in keep.py."""
+    if settings.value("KEEP_MODE") == "off":
+        results["optional_unset"].append("Stars and hearts (KEEP_MODE=off)")
+        return
+    try:
+        import keep
+        _print_report(keep.validation_report())
+    except Exception as e:
+        _validate_print_fail("Stars and hearts", f"{type(e).__name__}: {e}")
+
+
+def _probe_maintainerr(results):
+    """Optional, read-only."""
+    if not settings.value("MAINTAINERR_URL"):
+        results["optional_unset"].append("Maintainerr")
+        return
+    try:
+        import maintainerr
+        _print_report(maintainerr.validation_report())
+    except Exception as e:
+        _validate_print_fail("Maintainerr", f"{type(e).__name__}: {e}")
 
 
 def cmd_validate(conn, send=False):
@@ -2403,6 +2433,8 @@ def cmd_validate(conn, send=False):
     _probe_jellyfin(results)
     _probe_sabnzbd(results)
     _probe_favorites(results)
+    _probe_keep(results)
+    _probe_maintainerr(results)
     _probe_alerts(conn, results, send=send)
 
     if results["optional_unset"]:
