@@ -6,6 +6,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v1.13.3] - 2026-12-24
+
+Trakt moves its sign-in to a new address and closes the old one on 1 February 2027. **Update before that day,** or the container loses its connection to Trakt. Nothing else changes.
+
+### Fixed
+- **The Trakt sign-in uses `https://auth.trakt.tv`:** connecting on the settings page, connecting on the command line, and the renewal every few days.
+- **A renewal can no longer lose the sign-in.** Trakt's renewal tokens work once, so now only one process renews at a time, only when the database can be written, and stopping the container waits until the new sign-in is stored.
+- **After a failed renewal the alert says what Trakt answered** and whether you have to do something. It is sent once and repeated after three days, not every night.
+- **Test connections, `validate` and `status` never renew the sign-in.** They could before, and used up a renewal.
+
+### Changed
+- The Trakt client secret is optional: newer Trakt apps have none.
+- The help texts name the place where Trakt keeps its apps now, https://developer.trakt.tv/apps.
+- The settings page says: "Cascade Media uses Trakt but is not endorsed or certified by Trakt".
+
+### Upgrade notes
+- Press **Reconnect** on the Trakt discovery page once after the update. It proves that the new address works for you.
+- From 1 February 2027 on, don't go back to a version before this one.
+
+### Notes
+- SemVer: PATCH. No new settings, no new tables. 794 unit tests.
+
 ## [v1.13.2] - 2026-12-24
 
 A safer base for the releases that follow: the container now says when a part of it silently stops, and the documents agree with the code again. No setting changes, and nothing works differently on your side.
@@ -464,6 +486,7 @@ Initial public release.
 - **Docker image** published to GHCR (`ghcr.io/normalee1993/cascade-media`).
 - **Unraid Community Applications template** in `templates/cascade-media.xml`.
 
+[v1.13.3]: https://github.com/normalee1993/cascade-media/releases/tag/v1.13.3
 [v1.13.2]: https://github.com/normalee1993/cascade-media/releases/tag/v1.13.2
 [v1.13.1]: https://github.com/normalee1993/cascade-media/releases/tag/v1.13.1
 [v1.13.0]: https://github.com/normalee1993/cascade-media/releases/tag/v1.13.0

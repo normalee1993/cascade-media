@@ -144,10 +144,11 @@ SCHEDULER (scheduler.py) orchestrates everything:
 | `taste_profile.py` | Statistical taste profile for AI discovery (v1.10.0) - Trakt/TMDB/Jellyfin stats rendered into the prompt |
 | `favorites.py` | Favorites job (v1.12.0) - Jellyfin hearts -> Radarr profile upgrade + tag, Sonarr tag, SABnzbd priority |
 | `security_utils.py` | Shared helpers (v1.11.0) - log/exception redaction, Retry-After clamp, safe logging, prompt sanitizing, private file writes |
-| `version.py` | The version of this code (v1.13.2); equals the newest section of CHANGELOG.md |
+| `version.py` | The version of this code (added in v1.13.2); equals the newest section of CHANGELOG.md |
 | `settings.py` | Live, typed access to the settings (v1.13.2) |
 | `db.py` | Shared database helpers and the tables added from v1.13.2 on |
 | `alerts.py` | Mail and webhook delivery, alerts that remember across restarts, the check for silent stops (v1.13.2) |
+| `trakt_client.py` | The Trakt sign-in (v1.13.3): addresses, headers, stored tokens, and the only place that renews them |
 | `ops.py` | Operator commands: backup, verify, report, set, restart, rehearsal, restore (v1.13.2) |
 | `webui/overlay.py` | GUI settings overlay (v1.13.0) - layers `gui_settings.json` over the container environment; called first by every entrypoint |
 | `webui/schema.py` | Catalogue of every setting: type, default, limits, help, restart flag. **Must change with `.env.example`** |
@@ -354,7 +355,23 @@ Discover movies and TV shows from Trakt, filter through 13-stage pipeline, reque
 `--dry-run` works with `discover` (v1.13.2); `auth`, `reauth` and `reset` refuse it, because they always change the stored data. Exit codes of `discover`: 0 = normal run, 1 = a needed setting is missing or the run broke off with an error, 3 = database read-only, 4 = the watched history could not be read for any of the enabled types (if only one fails, the other goes on and the run counts as normal).
 
 ### Trakt sign-in
-OAuth device code. The access token is renewed 3 days before it expires; each renewal token works only once, so a renewal that cannot be saved means signing in again. Before each run `check_db_writable()` makes sure the database can be written. Failures send an [alert](#alertspy) once per run.
+OAuth device code, all of it in `trakt_client.py` (v1.13.3). Sign-in calls go to `https://auth.trakt.tv`, data calls to `https://api.trakt.tv`; both carry `User-Agent: cascade-media/<version>`, and sign-in calls follow no redirect. The client secret is sent only if one is set.
+
+`renew()` is the only place that spends a renewal token, because each one works **once**:
+- It starts with 3 days or less left, one process at a time (lock file `.lock-trakt-renew` in the data folder), and only after a test write to the database.
+- It sends once. A stop of the container between Trakt's answer and the save is held back until the new tokens are stored.
+- How it went is noted in `app_state` under `trakt:auth`, tied to that token by a short hash. The old access token stays in use until it ends.
+
+| Answer | Next attempt | Alert |
+|---|---|---|
+| No connection | 1 hour | only when the sign-in has ended |
+| Refused by a firewall, redirect, wrong address | 1 hour | yes |
+| Too many requests (429) | as Trakt says, at most 1 hour | only when the sign-in has ended |
+| `invalid_grant`: the token is used up | none until a new sign-in | yes, asks to press **Reconnect** |
+| Other refusal, for example a wrong client ID | 24 hours | yes, with Trakt's reason |
+| No clear answer (timeout, server error) | 6 hours | only when the sign-in has ended |
+
+The next attempt happens in the first discovery run after that time. The same trouble is told once and repeated after 72 hours. `validate`, `status` and **Test connections** never renew. `DRY_RUN` does not stop a renewal, otherwise the sign-in would run out. A renewal that worked logs `Trakt sign-in renewed through auth.trakt.tv, valid until <date>`.
 
 ### Watched-history safety net
 Trakt sends the watched list in pages; all pages are read. If any page fails, the history of that type counts as unknown and nothing of that type is requested in this run: better no new title than one you have already seen.
@@ -482,7 +499,7 @@ A browser page (v1.13.0) for viewing and changing every setting in `.env.example
 - Plain HTTP, like the webhook listener: LAN or reverse proxy only.
 
 ### Trakt sign-in
-`webui/trakt_auth.py` is standalone (it does not import `trakt_discovery`, whose client ID/secret are frozen at import) so a first-time setup can save the credentials and connect without a restart. It writes the same `trakt_tokens` row as `trakt_discovery.save_tokens()`. A reconnect replaces the row only on success, so cancelling leaves the existing sign-in intact.
+`webui/trakt_auth.py` uses `trakt_client.py`, which reads the client ID and secret at each call, so a first-time setup can save them and connect without a restart. It does not import `trakt_discovery`, whose settings are frozen at import. Saving waits for a running renewal, so the two cannot overwrite each other. A client ID is enough to connect. A reconnect replaces the row only on success, so cancelling leaves the existing sign-in intact.
 
 ### Keeping the GUI in sync with `.env.example` — CRITICAL RULE
 `webui/schema.py` is the GUI's only list of settings. **Any change to `.env.example` (variable added, removed, renamed; default, allowed values or meaning changed) must change `webui/schema.py` in the same pull request.** `tests/test_webui.py::SchemaSyncTest` enforces the names in both directions in CI, `tests/test_docs_sync.py` the defaults and the copies in the README, the Unraid template and this file. Help text and the `restart` flag are reviewed by hand.
@@ -551,7 +568,7 @@ Defaults and meaning are in the [README table](./README.md#environment-variables
 | | `LOG_LEVEL` | `media_automation.py`, `trakt_discovery.py` |
 | Web GUI | `WEBUI_PASSWORD` (unset = GUI off; only settable in `.env`), `WEBUI_PORT` | `webui/server.py`, `ops.py` |
 | Discovery schedule | `TRAKT_DISCOVERY_ENABLED`, `TRAKT_DISCOVERY_TIME`, `TRAKT_DISCOVERY_TZ` | `scheduler.py`; `alerts.py` reads the switch and the time zone |
-| Trakt app | `TRAKT_CLIENT_ID`, `TRAKT_CLIENT_SECRET` | `trakt_discovery.py`, `webui/trakt_auth.py` |
+| Trakt app | `TRAKT_CLIENT_ID`, `TRAKT_CLIENT_SECRET` | `trakt_client.py`; `trakt_discovery.py` checks the ID |
 | Discovery | `TRAKT_DISCOVER_SHOWS`, `TRAKT_DISCOVER_MOVIES`, `TRAKT_LISTS`, `TRAKT_ITEMS_PER_LIST`, `TRAKT_MAX_REQUESTS_PER_CYCLE`, `TRAKT_MAX_SHOW_REQUESTS`, `TRAKT_MAX_MOVIE_REQUESTS`, `TRAKT_SEERR_RECHECK_DAYS`, `TRAKT_CROSS_LIST_PRIORITY`, `TRAKT_CROSS_LIST_SOURCES`, `TRAKT_CROSS_LIST_TARGETS` | `trakt_discovery.py` |
 | Filters (Trakt data) | `TRAKT_MIN_RATING`, `TRAKT_MIN_VOTES`, `TRAKT_YEARS`, `TRAKT_LANGUAGES`, `TRAKT_GENRES`, `TRAKT_EXCLUDE_GENRES`, `FILTER_CONTENT_RATINGS`, `FILTER_EXCLUDE_CONTENT_RATINGS` | `trakt_discovery.py` |
 | Premium bypass | `TRAKT_PREMIUM_BYPASS_ENABLED`, `TRAKT_PREMIUM_BYPASS_MIN_RATING`, `TRAKT_PREMIUM_BYPASS_LISTS`, `TRAKT_PREMIUM_BYPASS_FILTERS` | `trakt_discovery.py` |
@@ -659,7 +676,7 @@ sonarr_id INTEGER, season_number INTEGER, episode_number INTEGER, boosted_at TEX
 PRIMARY KEY (sonarr_id, season_number, episode_number)
 ```
 
-**`trakt_tokens`** - The Trakt sign-in, one row. Owner: `trakt_discovery.py`; `webui/trakt_auth.py` writes the same row
+**`trakt_tokens`** - The Trakt sign-in, one row. Owner: `trakt_client.py`; `reauth` in `trakt_discovery.py` clears it
 ```sql
 id INTEGER PRIMARY KEY CHECK(id=1), access_token TEXT, refresh_token TEXT, expires_at TEXT, created_at TEXT
 ```
@@ -706,6 +723,7 @@ key TEXT PRIMARY KEY, value TEXT, updated_at TEXT
 -- "alerts.sent"    times of the alerts of the last 24 hours (for the limit of 6)
 -- "service:<name>" last good and first bad answer: {"ok", "down", "problem"}
 -- "every:<key>", "once:<name>"   written by claim_every() and once()
+-- "trakt:auth"     how the last renewal of the stored sign-in went: {"token" (short hash), "kind", "reason", "dead", "next_attempt"}. Owner: trakt_client.py
 ```
 
 **`job_runs`** (v1.13.2) - One row per background run. Rows older than 400 days are deleted when the scheduler starts. Owner: `db.py`; the scheduler writes start and end, the run itself its counts
@@ -788,9 +806,9 @@ Every request to Jellyfin carries `Authorization: MediaBrowser Token="<key>"` (J
 ### Trakt
 | Endpoint | Auth | Usage |
 |----------|------|-------|
-| `/oauth/device/code` | No | Start auth |
-| `/oauth/device/token` | No | Poll token |
-| `/oauth/token` | No | Refresh token |
+| `/oauth/device/code` (on `auth.trakt.tv`) | No | Start a sign-in |
+| `/oauth/device/token` (on `auth.trakt.tv`) | No | Has the code been approved? |
+| `/oauth/token` (on `auth.trakt.tv`) | No | Renew the sign-in |
 | `/users/settings` | Yes | Is the sign-in still accepted? (GUI) |
 | `/sync/last_activities` | Yes | `validate` |
 | `/recommendations/{type}s` | Yes | Recommendations |

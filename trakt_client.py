@@ -118,8 +118,8 @@ def explain(resp):
         return "refused", f"Trakt's firewall refused the request ({text})"
     if 300 <= status < 400 or status in (404, 405) or (status in (400, 401) and data is None):
         return "refused", f"Trakt did not take the request ({text})"
-    if status == 400 and data.get("error") == "invalid_grant":
-        return "dead", text
+    if status in (400, 401, 403) and data.get("error") == "invalid_grant":
+        return "dead", text  # Trakt has used both 400 and 401 for this
     if status in (400, 401, 403):
         return "rejected", text
     return "unknown", f"unexpected answer ({text})"

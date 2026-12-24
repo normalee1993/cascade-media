@@ -203,15 +203,15 @@ TMDB filters run at **step 8**, after rating, votes, year, genre, and content ra
 - If a TMDB record has no `original_language` value (extremely rare), the item passes through rather than being blocked.
 
 ### Setup
-1. Create a Trakt API application at https://trakt.tv/oauth/applications
+1. Create a Trakt API application at https://developer.trakt.tv/apps
    - **Redirect URI:** `urn:ietf:wg:oauth:2.0:oob`
    - **Permissions:** No special permissions needed (leave /checkin and /scrobble unchecked)
-2. Add your Client ID and Client Secret to `.env`, and set `TRAKT_DISCOVERY_ENABLED=true`
+2. Add your Client ID to `.env` (and the Client Secret, if your app has one), and set `TRAKT_DISCOVERY_ENABLED=true`
 3. Recreate the container so it reads them: `docker compose up -d`
 4. Authenticate: `docker exec cascade-media python -u /app/trakt_discovery.py auth`
 5. Visit the URL displayed, enter the code
 
-With the [Web GUI](#web-gui) on, all of this works in the browser instead: enter the ID and secret on the **Trakt discovery** page, save, press **Connect Trakt**.
+With the [Web GUI](#web-gui) on, all of this works in the browser instead: enter the ID (and the secret, if there is one) on the **Trakt discovery** page, save, press **Connect Trakt**.
 
 ### Commands
 
@@ -393,8 +393,8 @@ All configuration is done via the `.env` file (see `.env.example` for a template
 | `SABNZBD_API_KEY` | | SABnzbd API key (optional, needed for download priorities) |
 | `INPROGRESS_BOOST_WINDOW_DAYS` | `7` | Weekly priority boost window. A new episode of a season you watched within this many days is bumped to High in SABnzbd. `0` = disabled. See [In-progress weekly priority boost](#in-progress-weekly-priority-boost) |
 | `PLAYBACK_CHECK_INTERVAL` | `45` | How often to check for active playback (in seconds) |
-| `TRAKT_CLIENT_ID` | | Trakt API client ID (from https://trakt.tv/oauth/applications) |
-| `TRAKT_CLIENT_SECRET` | | Trakt API client secret |
+| `TRAKT_CLIENT_ID` | | Trakt API client ID (from https://developer.trakt.tv/apps) |
+| `TRAKT_CLIENT_SECRET` | | Trakt API client secret. Only if your app has one |
 | `TRAKT_DISCOVERY_ENABLED` | `false` | Enable/disable automated Trakt discovery loop |
 | `TRAKT_DISCOVERY_TIME` | `00:00` | Time of day to run discovery, in `HH:MM` 24-hour format (local time in `TRAKT_DISCOVERY_TZ`) |
 | `TRAKT_DISCOVERY_TZ` | `UTC` | IANA timezone for `TRAKT_DISCOVERY_TIME` (e.g. `America/Chicago`, `America/New_York`, `America/Los_Angeles`) |
@@ -636,7 +636,7 @@ With a webhook or email configured (`ALERT_*`, `SMTP_*`), the container tells yo
 
 | Alert | When |
 |---|---|
-| Trakt sign-in | The sign-in is missing, could not be renewed, or was renewed but could not be saved |
+| Trakt sign-in | The sign-in is missing or has ended, Trakt refuses to renew it, or it was renewed but could not be saved. The mail says whether you have to press **Reconnect** |
 | Database readonly | Discovery cannot write to the database |
 | The database cannot be used | User 99 has no rights to the data folder or the database file, or the file is damaged *(v1.13.2+)* |
 | AI discovery failure | The AI call failed; the other lists still ran |
