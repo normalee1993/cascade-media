@@ -140,8 +140,9 @@ SECTIONS = [
         "fields": [
             F("TRAKT_DISCOVERY_ENABLED", "Enable discovery", "bool", "false", restart=True),
             F("TRAKT_CLIENT_ID", "Trakt client ID", "secret",
-              help="Create an app at trakt.tv/oauth/applications."),
-            F("TRAKT_CLIENT_SECRET", "Trakt client secret", "secret"),
+              help="Create an app at https://developer.trakt.tv/apps, or open the one you have there."),
+            F("TRAKT_CLIENT_SECRET", "Trakt client secret", "secret",
+              help="Only if your app has one. It is on the same page as the client ID."),
             F("TRAKT_DISCOVERY_TIME", "Daily run time", "time", "00:00", restart=True,
               help="24-hour HH:MM, in the timezone below."),
             F("TRAKT_DISCOVERY_TZ", "Timezone", "text", "UTC", restart=True, validator="tz",

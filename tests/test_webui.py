@@ -287,7 +287,7 @@ class TraktAuthTest(_Isolated):
 
     def test_unconfigured_and_disconnected(self):
         self.assertEqual(trakt_auth.status()["state"], "disconnected")  # no DB yet
-        with patch.dict(os.environ, {"TRAKT_CLIENT_SECRET": ""}):
+        with patch.dict(os.environ, {"TRAKT_CLIENT_ID": ""}):
             self.assertEqual(trakt_auth.status()["state"], "unconfigured")
             self.assertFalse(trakt_auth.start()[0])
 
@@ -312,9 +312,9 @@ class TraktAuthTest(_Isolated):
         answers = [_Resp(400), _Resp(200, {"access_token": "new-a", "refresh_token": "new-r",
                                            "expires_in": 7 * 86400})]
 
-        def post(url, json=None, timeout=None):
+        def post(url, json=None, timeout=None, headers=None, allow_redirects=True):
             if url.endswith("/oauth/device/code"):
-                self.assertEqual(json, {"client_id": "cid"})
+                self.assertEqual(json, {"client_id": "cid"})  # asking for a code needs no secret
                 return code
             self.assertEqual(json, {"code": "dev", "client_id": "cid", "client_secret": "csecret"})
             return answers.pop(0)
@@ -340,7 +340,7 @@ class TraktAuthTest(_Isolated):
                            "verification_url": "https://trakt.tv/activate", "expires_in": 600})
         gate = threading.Event()
 
-        def post(url, json=None, timeout=None):
+        def post(url, json=None, timeout=None, headers=None, allow_redirects=True):
             if url.endswith("/oauth/device/code"):
                 return code
             gate.wait(5)
