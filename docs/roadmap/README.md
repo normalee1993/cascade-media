@@ -10,7 +10,7 @@ Built mostly top to bottom; two releases may be in work side by side, but they a
 |---|---|---|---|
 | 1 | v1.13.2 | [Safe base](v1.13.2-safe-base.md): alerts for silent stops, backup tools, corrected documents | released |
 | 2 | v1.13.3 | [Trakt sign-in](v1.13.3-trakt-sign-in.md) on Trakt's new login address, renewal protected against losing itself | released |
-| 3 | v1.13.4 | Season fixes: episodes announced after a season unlocked are fetched | planned |
+| 3 | v1.13.4 | [Season fixes](v1.13.4-season-fixes.md): episodes announced after a season unlocked are fetched | released |
 | 4 | v1.14.0 | Stars and hearts decide which titles stay | planned |
 | 5 | v1.15.0 | Settings page: groups, phone layout, shows what is live, in dry run or off | planned |
 | 6 | v1.16.0 | New shows can start with a few episodes; the first play fetches the rest | planned |

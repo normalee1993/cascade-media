@@ -48,7 +48,8 @@ SECRET_RE = re.compile(r"(KEY|SECRET|PASS|PASSWORD|TOKEN)$")
 MAY_SHRINK = {"app_state", "job_runs"}
 # Every poll removes the rows of shows that are gone from Sonarr.
 SHRINKS_WITH_SONARR = {"processed_series": "sonarr_id", "unlocked_seasons": "sonarr_id, season_number",
-                       "priority_boosts": "sonarr_id, season_number"}
+                       "priority_boosts": "sonarr_id, season_number",
+                       "episode_boosts": "sonarr_id, season_number, episode_number"}
 
 
 class Problem(Exception):
