@@ -638,6 +638,7 @@ With a webhook or email configured (`ALERT_*`, `SMTP_*`), the container tells yo
 |---|---|
 | Trakt sign-in | The sign-in is missing, could not be renewed, or was renewed but could not be saved |
 | Database readonly | Discovery cannot write to the database |
+| The database cannot be opened | The data folder or the database file is missing rights for user 99, or the file is damaged *(v1.13.2+)* |
 | AI discovery failure | The AI call failed; the other lists still ran |
 | Favorites job | A quality profile name does not exist, or a change in Radarr/Sonarr failed (at most once a day per kind) |
 | No new titles since … | Discovery is on, but no run finished successfully for 26 hours. Not while `DRY_RUN` is on *(v1.13.2+)* |

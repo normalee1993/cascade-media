@@ -7,6 +7,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from datetime import timedelta
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -127,6 +128,16 @@ class NobodyLooked(TickCase):
             self.tick(hours=10)
         self.assertEqual(len([s for s in self.subjects() if s.startswith("No new titles")]), 1)
 
+    def test_a_clock_that_was_wrong_once_silences_nothing(self):
+        self.tick()
+        right = self.now
+        self.now = right + timedelta(days=400)
+        self.tick()
+        self.now = right
+        for _ in range(28 * 2):
+            self.tick(hours=0.5)
+        self.assertEqual(len([s for s in self.subjects() if s.startswith("No new titles")]), 1)
+
     def test_an_open_alert_stays_open_over_a_gap(self):
         self.down = {"sonarr": self.DOWN}
         for _ in range(14):
@@ -169,6 +180,32 @@ class UnwritableDatabase(unittest.TestCase):
             scheduler._alert_tick()
         self.assertEqual([c.args[0] for c in sent.call_args_list], ["The playback check hangs"])
 
+    def test_a_folder_that_cannot_be_written_is_reported_once_and_cleared(self):
+        folder = os.path.dirname(self.path)
+        alerts._memory.clear()
+        self.addCleanup(alerts._memory.clear)
+        self.addCleanup(os.chmod, folder, 0o700)
+        with patch.object(alerts, "deliver", return_value={"webhook": (True, 204), "email": None}) as sent, \
+             patch.object(alerts, "SERVICES", ()), patch.dict(os.environ, {"TRAKT_DISCOVERY_ENABLED": "false"}), \
+             patch.dict(scheduler._playback_state, {"disabled": False}):
+            for breakage in ("folder", "file"):
+                with self.subTest(breakage):
+                    sent.reset_mock()
+                    os.chmod(folder, 0o500) if breakage == "folder" else os.chmod(self.path, 0o000)
+                    scheduler._alert_tick()
+                    scheduler._alert_tick()
+                    os.chmod(folder, 0o700)
+                    os.chmod(self.path, 0o600)
+                    scheduler._alert_tick()
+                    self.assertEqual([c.args[0] for c in sent.call_args_list],
+                                     ["The database cannot be opened", "The database can be used again"])
+
+    def test_a_busy_database_is_no_alert(self):
+        with patch.object(db, "connect", side_effect=sqlite3.OperationalError("database is locked")), \
+             patch.object(alerts, "deliver") as sent:
+            scheduler._alert_tick()
+        sent.assert_not_called()
+
     def test_another_database_error_still_raises(self):
         with patch.object(db, "ensure_schema", side_effect=sqlite3.OperationalError("disk I/O error")):
             with self.assertRaises(sqlite3.OperationalError):
@@ -201,6 +238,25 @@ class RestoreKeepsTheSignIn(_Restore):
         with conn:
             conn.execute("DELETE FROM processed_series")
         self.ops("verify", code=1)
+
+    def test_lost_seasons_of_a_show_that_is_still_there_are_a_loss(self):
+        with patch.object(ma, "DB_PATH", self.path):
+            ma.init_db().close()
+        conn = self.live()
+        with conn:
+            conn.executemany("INSERT INTO processed_series (sonarr_id, title, processed_at) VALUES (?, 'x', 'x')",
+                             [(1,), (2,)])
+        for show, season in ((1, 1), (1, 2), (2, 1)):
+            ma.mark_season_unlocked(conn, show, season, "tester")
+        ma.mark_season_boosted(conn, 2, 1)
+        self.backup()
+        with conn:                               # show 2 leaves with everything it had
+            for table in ("processed_series", "unlocked_seasons", "priority_boosts"):
+                conn.execute(f"DELETE FROM {table} WHERE sonarr_id = 2")
+        self.assertIn("normal", self.ops("verify"))
+        with conn:
+            conn.execute("DELETE FROM unlocked_seasons WHERE season_number = 2")
+        self.assertIn("unlocked_seasons lost 1 rows", self.ops("verify", code=1))
 
 
 # Only the new tests, not the inherited ones a second time.

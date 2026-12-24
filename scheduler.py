@@ -13,6 +13,7 @@ import os
 import logging
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -731,8 +732,15 @@ def _alert_tick():
             restarts = _recent_restarts()
             playback = {"restarts": restarts, "disabled": _playback_state["disabled"],
                         "step": _playback_state["hung" if restarts else "step"]}
-        conn = db.connect(busy_ms=5000)
         try:
+            conn = db.connect(busy_ms=5000)
+        except (sqlite3.Error, OSError) as e:
+            log.error(f"The check for silent stops cannot open the database: {redact(e)}")
+            alerts.database_down(e)
+            return
+        try:
+            alerts.resolve(conn, "database", "The database can be used again",
+                           "Cascade Media can open its database again.")
             alerts.tick(conn, media_automation, playback=playback)
         finally:
             conn.close()

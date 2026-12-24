@@ -8,7 +8,7 @@ Built mostly top to bottom; two releases may be in work side by side, but they a
 
 | # | Version | What it does | Status |
 |---|---|---|---|
-| 1 | v1.13.2 | [Safe base](v1.13.2-safe-base.md): alerts for silent stops, backup tools, corrected documents | in progress |
+| 1 | v1.13.2 | [Safe base](v1.13.2-safe-base.md): alerts for silent stops, backup tools, corrected documents | released |
 | 2 | v1.13.3 | Trakt sign-in on Trakt's new login address, renewal protected against losing itself | planned |
 | 3 | v1.13.4 | Season fixes: episodes announced after a season unlocked are fetched | planned |
 | 4 | v1.14.0 | Stars and hearts decide which titles stay | planned |

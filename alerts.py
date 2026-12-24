@@ -268,6 +268,21 @@ def resolve(conn, key, subject=None, message=None):
     return True
 
 
+def database_down(problem, now=None):
+    """The database can't even be opened, so nothing in it can remember this
+    alert: a closed connection makes notify() use this process's memory."""
+    if "locked" in str(problem) or "busy" in str(problem):
+        return False  # somebody is writing; the next tick tries again
+    nowhere = sqlite3.connect(":memory:")
+    nowhere.close()
+    return notify(nowhere, "database", "The database cannot be opened",
+                  f"Cascade Media cannot open or write its database ({redact(problem)}). Until this is fixed, "
+                  "no new titles are requested and no further episodes are fetched.\n"
+                  "The data folder and media_automation.db in it must belong to user 99, group 100, with "
+                  "mode 660 for the file. If the file is damaged, restore a backup: see 'Back Up, Check and "
+                  "Restore' in the README.", now=now)
+
+
 # ============================================================
 # SILENT STOPS
 # ============================================================
@@ -387,7 +402,7 @@ def _check_service(conn, api, now, key, label, path, consequence):
         resolve(conn, f"service-{key}", f"Working again: {label}", f"{label} answers again.{since}")
         return
 
-    down, last_ok = known.get("down") or db.iso(now), known.get("ok")
+    down, last_ok = min(known.get("down") or db.iso(now), db.iso(now)), known.get("ok")
     db.set_state(conn, f"service:{key}", {"ok": last_ok, "down": down, "problem": problem})
     if not known.get("down"):
         log.warning(f"{label} gives no good answer: {problem}")
@@ -403,10 +418,13 @@ def _check_service(conn, api, now, key, label, path, consequence):
 
 
 def _check_discovery(conn, now):
-    since = db.get_state(conn, SINCE_KEY)
-    if not since:
+    since, off = db.get_state(conn, SINCE_KEY), db.get_state(conn, OFF_KEY) or ""
+    if not since or since > db.iso(now):  # later than now: the clock was wrong for a while
         since = db.iso(now)
         db.set_state(conn, SINCE_KEY, since)
+    if off > db.iso(now):
+        off = db.iso(now)
+        db.set_state(conn, OFF_KEY, off)
     if not _is_on("TRAKT_DISCOVERY_ENABLED") or _is_on("DRY_RUN"):
         # Nothing is expected (a dry run is not recorded). The clock starts
         # again when the search is switched back on.
@@ -415,8 +433,9 @@ def _check_discovery(conn, now):
         resolve(conn, "discovery-empty")
         return
 
-    good = conn.execute("SELECT MAX(finished_at) FROM job_runs WHERE job = 'discovery' AND ok = 1").fetchone()[0]
-    start = max(good or since, db.get_state(conn, OFF_KEY) or "")
+    good = conn.execute("SELECT MAX(finished_at) FROM job_runs WHERE job = 'discovery' AND ok = 1 "
+                        "AND finished_at <= ?", (db.iso(now),)).fetchone()[0]
+    start = max(good or since, off)
     if start <= db.iso(now - DISCOVERY_SILENT):
         notify(conn, "discovery-silent", f"No new titles since {_when(start, '%Y-%m-%d')}",
                f"The nightly search has not finished since {_when(start)}. Nothing new is requested "

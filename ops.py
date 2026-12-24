@@ -47,7 +47,8 @@ SECRET_RE = re.compile(r"(KEY|SECRET|PASS|PASSWORD|TOKEN)$")
 # Fewer rows are normal here: a fact is dropped when it is over, old runs are pruned.
 MAY_SHRINK = {"app_state", "job_runs"}
 # Every poll removes the rows of shows that are gone from Sonarr.
-SHRINKS_WITH_SONARR = {"processed_series", "unlocked_seasons", "priority_boosts"}
+SHRINKS_WITH_SONARR = {"processed_series": "sonarr_id", "unlocked_seasons": "sonarr_id, season_number",
+                       "priority_boosts": "sonarr_id, season_number"}
 
 
 class Problem(Exception):
@@ -326,6 +327,31 @@ def _may_show(field):
     return (field or {}).get("type") in ("bool", "int", "float", "select", "time")
 
 
+def lost_show_rows(saved, live):
+    """Compare the tables about shows row by row. Rows of a show that is gone are
+    normal (a note); rows of a show that is still there are a loss."""
+    problems = []
+
+    def rows(conn, table, columns):
+        try:
+            return set(conn.execute(f"SELECT {columns} FROM {table}"))
+        except sqlite3.OperationalError:  # no such table: reported by the caller
+            return set()
+
+    shows = {row[0] for row in rows(live, "processed_series", "sonarr_id")}
+    for table, columns in SHRINKS_WITH_SONARR.items():
+        before = rows(saved, table, columns)
+        missing = before - rows(live, table, columns)
+        lost = [row for row in missing if row[0] in shows]
+        if lost:
+            problems.append(f"Table {table} lost {len(lost)} rows of shows that are still there")
+        elif table == "processed_series" and missing and (not shows or len(missing) > max(5, len(before) // 10)):
+            problems.append(f"Table {table} lost rows: {len(missing)} of {len(before)} shows are gone")
+        elif missing:
+            print(f"Table {table}: {len(missing)} rows of removed shows are gone, which is normal")
+    return problems
+
+
 def cmd_verify(args):
     name = find_set(args.set)
     folder = os.path.join(backups_dir(), name or "")
@@ -340,13 +366,12 @@ def cmd_verify(args):
         for table, rows in sorted((manifest.get("tables") or {}).items()):
             if table not in now:
                 problems.append(f"Table {table} is gone ({rows} rows in the set)")
-            elif now[table] < rows and now[table] and table in SHRINKS_WITH_SONARR:
-                print(f"Table {table} has {rows - now[table]} rows fewer: normal after a show was removed from Sonarr")
-            elif now[table] < rows and table not in MAY_SHRINK:
+            elif now[table] < rows and table not in MAY_SHRINK and table not in SHRINKS_WITH_SONARR:
                 problems.append(f"Table {table} lost rows: {rows} before, {now[table]} now")
         if name:
-            with read_only(os.path.join(folder, DB_NAME)) as conn:
+            with read_only(os.path.join(folder, DB_NAME)) as conn, read_only(db_path()) as live:
                 saved = sign_in(conn)
+                problems += lost_show_rows(conn, live)
             if saved and live_sign_in and is_newer(saved, live_sign_in):
                 problems.append("The Trakt sign-in is older than the one in the set")
     except (Problem, sqlite3.Error) as e:

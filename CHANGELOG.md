@@ -15,7 +15,8 @@ A safer base for the releases that follow: the container now says when a part of
   - no discovery run finished successfully for 26 hours;
   - three good runs in a row requested no title;
   - Sonarr, Radarr, Jellyfin, SABnzbd or Seerr has not answered for 3 hours, or refuses the API key (and a second message when it works again);
-  - the playback check hung twice within a day, or is switched off.
+  - the playback check hung twice within a day, or is switched off;
+  - the database can't be opened or written.
 
   They are remembered across restarts: one message, a reminder after three days, at most six a day. The first start after the update sends nothing.
 - **`ops.py`, tools for the data folder:** `backup`, `verify`, `report`, `set`, `restart`, `rehearsal` and `restore`. Backups are safe while the container runs, and neither the screen nor the list inside a backup shows a password or key. See the README's [Back Up, Check and Restore](./README.md#back-up-check-and-restore).
@@ -54,7 +55,7 @@ A safer base for the releases that follow: the container now says when a part of
 - Going back to v1.13.1 needs no change to the database; it ignores the two new tables.
 
 ### Notes
-- SemVer: PATCH. No new settings. 718 unit tests.
+- SemVer: PATCH. No new settings. 722 unit tests.
 
 ## [v1.13.1] - 2026-12-24
 
