@@ -76,6 +76,9 @@ def parse_env_list(key, default=""):
 TRAKT_CLIENT_ID = os.getenv("TRAKT_CLIENT_ID", "")
 TRAKT_CLIENT_SECRET = os.getenv("TRAKT_CLIENT_SECRET", "")
 TRAKT_BASE_URL = "https://api.trakt.tv"
+# Trakt sends long lists in pages. 250 is its largest page; it may send fewer.
+TRAKT_PAGE_SIZE = 250
+TRAKT_MAX_PAGES = 400  # runaway guard (100,000 items)
 
 # Discovery settings
 TRAKT_DISCOVERY_ENABLED = os.getenv("TRAKT_DISCOVERY_ENABLED", "false").lower() == "true"
@@ -358,6 +361,33 @@ def trakt_get(endpoint, params=None, auth_required=False, conn=None):
             log.warning("Auth required but no valid token available")
             return None
     return _api_request_with_retry(requests.get, f"{TRAKT_BASE_URL}{endpoint}", headers, params=params)
+
+
+def trakt_get_all(endpoint, params=None, auth_required=False, conn=None):
+    """GET every page of a Trakt list.
+
+    Since mid-2026 Trakt sends only the first 100 items of a long list unless each
+    page is asked for (trakt/trakt-api discussion 775). Pages are requested until
+    an empty one comes back, as Trakt advises: a short page is not proof of the
+    end, and some endpoints send placeholder page counts.
+
+    Returns None if any page fails, never a partial list. Callers use the watched
+    list to decide what NOT to request, so half a history must not pass for all of it.
+    """
+    items = []
+    previous = None
+    for page in range(1, TRAKT_MAX_PAGES + 1):
+        batch = trakt_get(endpoint, params={**(params or {}), "page": page, "limit": TRAKT_PAGE_SIZE},
+                          auth_required=auth_required, conn=conn)
+        if not isinstance(batch, list):
+            return None
+        # An endpoint that ignores `page` sends its whole list again.
+        if not batch or batch == previous:
+            return items
+        items.extend(batch)
+        previous = batch
+    log.error(f"Trakt list {endpoint} did not end after {TRAKT_MAX_PAGES} pages")
+    return None
 
 
 def trakt_post(endpoint, data=None, headers_override=None):
@@ -947,8 +977,8 @@ def _fetch_watched_items(conn, media_type):
     failure so callers can tell 'nothing watched' from 'fetch failed'."""
     key = ("watched_raw", media_type)
     if key not in _ai_cache:
-        items = trakt_get(f"/users/me/watched/{media_type}s", params={"extended": "full"},
-                          auth_required=True, conn=conn)
+        items = trakt_get_all(f"/users/me/watched/{media_type}s", params={"extended": "full"},
+                              auth_required=True, conn=conn)
         _ai_cache[key] = items if isinstance(items, list) else None
     return _ai_cache[key]
 
@@ -1386,7 +1416,7 @@ def fetch_ai_list(conn, media_type):
                     conn=conn,
                     watched={mt: _fetch_watched_items(conn, mt) or []
                              for mt in enabled_types},
-                    tmdb_get=tmdb_get, trakt_get=trakt_get,
+                    tmdb_get=tmdb_get, trakt_get=trakt_get_all,
                     jellyfin_url=JELLYFIN_URL, jellyfin_api_key=JELLYFIN_API_KEY,
                     jellyfin_user=AI_PROFILE_JELLYFIN_USER,
                     half_life_days=AI_PROFILE_HALF_LIFE_DAYS,
@@ -1498,7 +1528,10 @@ def fetch_list(conn, list_type, media_type):
     if TRAKT_LANGUAGES:
         params["languages"] = TRAKT_LANGUAGES
 
-    items = trakt_get(endpoint, params=params, auth_required=auth_required, conn=conn)
+    # The watchlist is the user's own list, so all of it counts. The others are
+    # rankings: their first page is the part that matters.
+    fetch = trakt_get_all if list_type == "watchlist" else trakt_get
+    items = fetch(endpoint, params=params, auth_required=auth_required, conn=conn)
     if items is None:
         log.warning(f"Failed to fetch {list_type} {media_type}s")
         return []
@@ -1662,7 +1695,7 @@ def fetch_watched_ids(conn):
     watched = {"show": None, "movie": None}
     for media_type in ("show", "movie"):
         endpoint = f"/users/me/watched/{media_type}s"
-        items = trakt_get(endpoint, auth_required=True, conn=conn)
+        items = trakt_get_all(endpoint, auth_required=True, conn=conn)
         if not isinstance(items, list):
             log.warning(f"Could not fetch watched {media_type}s from Trakt — skipping {media_type} requests to avoid re-requesting watched content")
             continue

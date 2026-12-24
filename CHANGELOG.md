@@ -6,8 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v1.13.1] - 2026-12-22
+
+### Fixed
+- **Discovery knew only part of your Trakt history.** In mid-2026 Trakt began sending long lists in pages of 100, and the container read only the first page. The "already watched" check, the AI prompt and the taste profile saw at most 100 movies and 100 shows, so titles watched longer ago could be requested again. Every page is now read for watch history, ratings and the watchlist. If any page fails, that media type is skipped for the run, exactly as when the whole fetch failed before.
+
 ### Changed
 - **`docker-compose.yml` only (no new image):** the `net.unraid.docker.managed` label is now `composeman` instead of `true`, the value Unraid's Compose Manager plugin uses for its own stacks. Part of getting the container's icon and WebUI link to show on Unraid's Docker tab.
+
+### Notes
+- SemVer: PATCH. No configuration changes. 418 unit tests.
+- With `AI_PROFILE` on, the taste profile keeps filling in for a few weeks after updating: it looks up at most 40 newly visible titles on TMDB per run.
 
 ## [v1.13.0] - 2026-12-21
 
