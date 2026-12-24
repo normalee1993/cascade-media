@@ -564,16 +564,11 @@ def apply_priorities(conn, dry, session=None):
             return 0
     _state["last_slow_priority"] = now
 
-    try:
-        queue = ma.radarr_get("/queue?page=1&pageSize=500&includeUnknownMovieItems=false",
-                              session=session)
-    except ma.BudgetExceeded:
-        raise
-    except Exception as e:
-        _warn_every("radarr-queue", f"Favorites: could not read Radarr's queue: {redact(e)}")
+    queue = ma.arr_queue("radarr", session=session)
+    if queue is None:
         return 0
     downloads = {}  # nzo_id -> movie id
-    for record in (queue or {}).get("records") or []:
+    for record in queue:
         if record.get("movieId") in pending and record.get("downloadId"):
             downloads[record["downloadId"]] = record["movieId"]
     if not downloads:
@@ -586,6 +581,8 @@ def apply_priorities(conn, dry, session=None):
         movie_id = downloads.get(nzo_id)
         if movie_id is None:
             continue
+        if ma.sabnzbd_is_paused(slot):
+            continue  # any change of priority would resume it; look again later
         ext_id, title = pending[movie_id]
         current = _SAB_LABEL_RANK.get(str(slot.get("priority", "")).lower())
         if current is not None and (current == desired or (desired > 0 and current > desired)):
@@ -597,7 +594,11 @@ def apply_priorities(conn, dry, session=None):
                         f"Favorites: [DRY RUN] Would set '{safe_log(title)}' download to "
                         f"{FAVORITES_SAB_PRIORITY} priority in SABnzbd", level=logging.INFO)
             continue
-        if ma.sabnzbd_set_priority(nzo_id, desired, session=session):
+        if desired > 0:
+            confirmed = ma.sabnzbd_raise_priority(slot, desired, session=session) is not False
+        else:  # "low" is the one setting that asks for less
+            confirmed = ma.sabnzbd_set_priority(nzo_id, desired, session=session)
+        if confirmed:
             log.info(f"Favorites: set '{safe_log(title)}' download to "
                      f"{FAVORITES_SAB_PRIORITY} priority in SABnzbd")
             handled.add(ext_id)

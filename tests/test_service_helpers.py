@@ -429,6 +429,60 @@ class ArrQueueTests(HelperCase):
             except ma.BudgetExceeded:
                 pass
 
+    def test_time_up_gets_through(self):
+        svc = Service()
+        with ma.call_policy(0):
+            for app in ("sonarr", "radarr"):
+                with self.assertRaises(ma.BudgetExceeded):
+                    ma.arr_queue(app, session=svc)
+        self.assertEqual(svc.calls, [])
+
+    def test_a_timeout_of_the_last_call_before_the_limit_is_the_limit(self):
+        def slow(call):
+            threading.Event().wait(0.03)
+            raise requests.exceptions.ReadTimeout("read timed out")
+
+        with ma.call_policy(0.02), self.assertRaises(ma.BudgetExceeded):
+            ma.arr_queue("radarr", session=Service(slow))
+        with ma.call_policy(60):  # time left: one slow answer, like any other failed read
+            self.assertIsNone(ma.arr_queue("radarr", session=Service(slow)))
+
+    def moving(self, change):
+        """A queue of 450 jobs in which `change(rows, number of the call)` happens after every call."""
+        rows = [{"id": i} for i in range(450)]
+
+        def reply(call):
+            page, size = int(call.query["page"]), int(call.query["pageSize"])
+            answer = Answer(200, {"records": rows[(page - 1) * size: page * size], "totalRecords": len(rows)})
+            change(rows, len(svc.calls))
+            return answer
+        svc = Service(reply)
+        return svc, rows
+
+    def test_a_queue_that_changes_between_two_pages_is_read_again(self):
+        """One finished download moves number 200 from page 2 to page 1, and nobody sees it."""
+        def swap(rows, _):  # the total stays the same: only the record seen twice gives it away
+            rows.insert(0, {"id": 1000})
+            rows.pop()
+
+        for name, change in (("shrinks", lambda rows, _: rows.pop(5)), ("swaps", swap),
+                             ("grows", lambda rows, _: rows.append({"id": 1000}))):
+            for when in (1, 2):
+                with self.subTest(name, when=when):
+                    svc, rows = self.moving(lambda rows, n: change(rows, n) if n == when else None)
+                    got = ma.arr_queue("sonarr", session=svc)
+                    self.assertEqual([r["id"] for r in got], [r["id"] for r in rows])
+                    self.assertLessEqual(len(svc.calls), 6)
+
+    def test_a_queue_that_never_stands_still_is_unknown(self):
+        for name, change in (("shrinks", lambda rows, _: rows.pop(0)),
+                             ("grows", lambda rows, n: rows.append({"id": 1000 + n})),
+                             ("grows fast", lambda rows, n: rows.extend({"id": 1000 * n + i} for i in range(300)))):
+            with self.subTest(name):
+                svc, _ = self.moving(change)
+                self.assertIsNone(ma.arr_queue("sonarr", session=svc))
+                self.assertLessEqual(len(svc.calls), 6)
+
     def test_a_total_that_is_too_high_does_not_loop(self):
         """The queue shrinks while we read it."""
         svc = self.queue(210, claims=100000)

@@ -272,7 +272,7 @@ Movies go Trakt -> Seerr -> Radarr directly and need nothing from this script, w
    - Query Seerr for requested seasons
    - Determine the target seasons: Seerr request > existing files > Season 1
    - Claim the series in the database (one process only)
-   - Monitor: ALL episodes for target seasons, E01 only for others, no specials (`PUT /series/{id}`, then bulk `PUT /episode/monitor`)
+   - Monitor: ALL episodes for target seasons, E01 only for others, no specials (season flags with `POST /seasonpass`, then bulk `PUT /episode/monitor`)
    - Wait 15s + re-apply monitoring (Sonarr's background tasks may re-monitor)
    - Search: SeasonSearch for targets, EpisodeSearch for E01s
    - 3x cleanup passes (after 10s, 20s, 30s): re-apply monitoring, cancel unwanted downloads
@@ -293,7 +293,13 @@ Pending and declined Seerr requests are ignored.
 - For each Jellyfin user in `JELLYFIN_USER_IDS`: query watched episodes
 - E01 of a locked season watched -> unlock that season (E02 gets Force priority)
 - Season progress = watched / **aired** episodes according to Sonarr. If >= `WATCH_THRESHOLD` and the next season is not unlocked: unlock it
-- Unlock = monitor all episodes, SeasonSearch, record, wait `SABNZBD_QUEUE_WAIT_SECONDS`, boost
+- Unlock = switch on the season itself, then all its episodes, SeasonSearch, record, wait `SABNZBD_QUEUE_WAIT_SECONDS`, boost. The season flag matters because Sonarr gives episodes announced later the state of their season (v1.13.4)
+
+#### One-time repair of missed episodes (v1.13.4)
+Until v1.13.3 an unlock left the season flag off, so episodes announced later were never fetched. The first poll after the update looks once at unlocked seasons whose flag is off, in shows that are monitored. An episode counts as **missed** if it aired after the unlock, has no file, is not monitored and has no history at all in Sonarr. A deleted file leaves a history, so what somebody deleted stays away.
+- Up to 3 seasons and 20 episodes: the plan is stored in `app_state` (`repair:missed-episodes`), then per season the flag, the missed and the coming episodes are switched on and the missed ones searched. What fails is finished by the next polls; after 10 failed polls a season is given up with a warning in the log.
+- More than that: nothing is changed, one alert (`season-repair`), and the log has the list.
+- A failed read changes nothing and is tried again. A dry run only logs the list.
 
 #### Task 3: Playback Detection
 - Poll Jellyfin sessions every `PLAYBACK_CHECK_INTERVAL` seconds
@@ -303,16 +309,19 @@ Pending and declined Seerr requests are ignored.
 #### Task 4: SABnzbd Priority Boosting
 - Match Sonarr queue -> SABnzbd queue by nzo_id
 - Unlocked season: High(1), or Force(2) for E02. Looks up to 3 times, once per season (`priority_boosts`)
+- Priorities are only ever raised, a paused job is not touched, and the whole queue is read (v1.13.4)
 - In-progress boost: a new episode of an unlocked season someone played within `INPROGRESS_BOOST_WINDOW_DAYS` -> High, once per episode (`episode_boosts`)
 
 #### Task 5: Blocked Imports
 - With `AUTO_IMPORT_BLOCKED`: import downloads that Sonarr/Radarr hold back as "matched by ID", see the note under [Sonarr](#sonarr)
 
 #### Task 6: Database Cleanup
-- Remove entries for series deleted from Sonarr from `processed_series`, `unlocked_seasons` and `priority_boosts` (rows in `episode_boosts` stay). Skipped when Sonarr's answer looks incomplete
+- Remove entries for series deleted from Sonarr from `processed_series`, `unlocked_seasons`, `priority_boosts` and `episode_boosts`. Skipped when Sonarr's answer looks incomplete
 
 #### Task 7: Queue Cleanup
-- While a new series is set up: cancel its downloads for unmonitored episodes
+- While a new series is set up: cancel its downloads that hold only unmonitored episodes. A double episode with one wanted half stays. If the queue can't be read completely, nothing is cancelled
+
+Each step of the poll has its own error boundary (v1.13.4). The last line is `Media Automation run complete`, with the names of failed steps if there were any.
 
 ### API Retry Logic
 All calls use `_api_request_with_retry()`: 30 s timeout, up to 3 attempts.
@@ -323,13 +332,13 @@ All calls use `_api_request_with_retry()`: 30 s timeout, up to 3 attempts.
 
 **`call_policy(seconds, timeout=10, retries=1)`** (v1.13.2) limits the calls made inside its `with` block on this thread: at most `timeout` seconds each and never longer than the time left, `retries` attempts, no waiting after 429 or 5xx. Once the time is used up, the next call raises `BudgetExceeded`. Nested use keeps the shorter deadline. Outside of it nothing changes.
 
-**Helpers added in v1.13.2**, for later releases:
+**Helpers added in v1.13.2:**
 
 | Helper | Behaviour |
 |---|---|
 | `sonarr_delete`, `radarr_delete`, `jellyfin_delete` | 404 means already gone and is fine; other 4xx are not retried. Log only in a dry run |
 | `jellyfin_post` | POST without a body; logs only in a dry run |
-| `arr_queue(app)` | Every page of the Sonarr or Radarr queue, or `None` if any page failed |
+| `arr_queue(app)` | Every page of the Sonarr or Radarr queue, or `None` if a page failed or the queue changed twice while it was read |
 | `sabnzbd_set_priority` | True only if SABnzbd confirms a position in the queue |
 | `sabnzbd_raise_priority(slot, level)` | Never lowers a priority and never touches a paused job |
 | `sabnzbd_switch(nzo_id, index)` | Moves a job to a position in the queue |
@@ -447,7 +456,7 @@ Added in v1.12.0, off by default. Turns a Jellyfin favorite (a per-user flag tha
 | Series / Season / Episode | Parent series in Sonarr (matched by TVDB id) | `PUT /series/editor` adds the tag to the series → ledger row `tagged`. Quality profile, monitoring and searches untouched |
 | Anything | Already in the ledger | Nothing — never handled twice, never downgraded, un-hearting does nothing |
 
-**Download priority.** An `upgraded` row starts with `priority_state = pending`. Each pass looks the movie up in Radarr's queue; the record's `downloadId` is the SABnzbd `nzo_id`, which is then set to `FAVORITES_SAB_PRIORITY` (`priority_state = set`). The queue is read every pass for the first 30 minutes after an upgrade, then every 5 minutes, for up to 30 days (`expired` after that) — so a release Radarr grabs later through its own RSS sync is still prioritised. The job itself never re-searches (except to retry a search command that failed).
+**Download priority.** An `upgraded` row starts with `priority_state = pending`. Each pass looks the movie up in Radarr's queue; the record's `downloadId` is the SABnzbd `nzo_id`, which is then raised to `FAVORITES_SAB_PRIORITY` (`priority_state = set`; `low` is the one value that lowers it). A paused job is left alone and looked at again later. The queue is read every pass for the first 30 minutes after an upgrade, then every 5 minutes, for up to 30 days (`expired` after that) — so a release Radarr grabs later through its own RSS sync is still prioritised. The job itself never re-searches (except to retry a search command that failed).
 
 **Dry run.** `FAVORITES_DRY_RUN` (default `true`) or the global `DRY_RUN` makes the job log `[DRY RUN] Would upgrade …` / `Would tag …` once per title per process. No Radarr/Sonarr/SABnzbd write is made, the tag is not created, and the ledger table is not even created.
 
@@ -723,6 +732,7 @@ key TEXT PRIMARY KEY, value TEXT, updated_at TEXT
 -- "alerts.sent"    times of the alerts of the last 24 hours (for the limit of 6)
 -- "service:<name>" last good and first bad answer: {"ok", "down", "problem"}
 -- "every:<key>", "once:<name>"   written by claim_every() and once()
+-- "repair:missed-episodes"   the one-time repair of v1.13.4: counts and what is still open, numbers only. Owner: media_automation.py
 -- "trakt:auth"     how the last renewal of the stored sign-in went: {"token" (short hash), "kind", "reason", "dead", "next_attempt"}. Owner: trakt_client.py
 ```
 
@@ -753,11 +763,12 @@ Every request to Jellyfin carries `Authorization: MediaBrowser Token="<key>"` (J
 | Endpoint (`/api/v3`) | Method | Usage |
 |----------|--------|-------|
 | `/series`, `/series/{id}`, `/series?tvdbId={id}` | GET | List / get series |
-| `/series/{id}` | PUT | Season-level monitoring |
+| `/seasonpass` | POST | Switch seasons on or off. Changes only the season flags; `PUT /series/{id}` would also set every episode |
 | `/series/editor` | PUT | Add the favorites tag |
 | `/episode?seriesId={id}` | GET | Get episodes |
-| `/episode/{id}` | PUT | Monitor one episode (season unlock, catch-up) |
-| `/episode/monitor` | PUT | Monitor many episodes at once (new series) |
+| `/episode/{id}` | PUT | Monitor one episode (catch-up) |
+| `/episode/monitor` | PUT | Monitor many episodes at once (new series, season unlock, repair) |
+| `/history/series?seriesId={id}&seasonNumber={n}` | GET | Has an episode ever been grabbed, imported or deleted? (repair) |
 | `/command` | POST | `SeasonSearch`, `EpisodeSearch`, `ManualImport` |
 | `/queue` | GET | Download queue |
 | `/queue/{id}` | DELETE | Cancel download |
@@ -845,7 +856,7 @@ A POST to `ALERT_WEBHOOK_URL`, and SMTP to `SMTP_HOST` with the server certifica
 Sonarr SeriesAdd -> POST :9191 -> webhook worker
 -> media_automation.py webhook <id>
   -> determine_target_season (Seerr > files > S01)
-  -> apply_monitoring (bulk PUT: season-level first, then episode bulk)
+  -> apply_monitoring (season flags first, then episodes in bulk)
   -> wait 15s + re-apply
   -> trigger searches (SeasonSearch + EpisodeSearch for E01 previews)
   -> 3x cleanup passes (10s, 20s, 30s) — re-apply + cleanup queue
@@ -860,6 +871,7 @@ Every 15m -> media_automation.py
 -> For each user: query Jellyfin watched
    -> E01 of a locked season watched: unlock that season
    -> Season >= 75% of its aired episodes: unlock next, search, boost
+-> Once after the update to v1.13.4: fetch missed episodes
 -> In-progress boost, blocked imports, database cleanup
 ```
 

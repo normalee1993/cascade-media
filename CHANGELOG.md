@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v1.13.4] - 2026-12-24
+
+Seasons that were unlocked while they were still running now get their later episodes too.
+
+### Fixed
+- **Episodes announced after a season was unlocked are fetched.** The container switched on the episodes that existed at that moment, but not the season itself, so Sonarr ignored everything added later.
+- **What was missed because of that is fetched once, by itself,** at the first poll after the update: only episodes that aired after the unlock and were never downloaded or deleted before. With more than 3 seasons or 20 episodes nothing is changed and you get one message instead.
+- **A double episode is no longer cancelled because one half is not wanted** while a new show is set up. A download goes only if all its episodes are unwanted.
+- **Moving a download up never moves it down.** An urgent job (Force) could be set back to High, jobs beyond the first 200 in the queue were not seen, and a paused job was resumed.
+- **One failing step no longer ends the whole poll.** The last log line names what failed.
+- Rows of removed shows are also deleted from the list of moved-up episodes.
+
+### Notes
+- SemVer: PATCH. No new settings, no new tables. 935 unit tests.
+
 ## [v1.13.3] - 2026-12-24
 
 Trakt moves its sign-in to a new address and closes the old one on 1 February 2027. **Update before that day,** or the container loses its connection to Trakt. Nothing else changes.
@@ -487,6 +502,7 @@ Initial public release.
 - **Docker image** published to GHCR (`ghcr.io/normalee1993/cascade-media`).
 - **Unraid Community Applications template** in `templates/cascade-media.xml`.
 
+[v1.13.4]: https://github.com/normalee1993/cascade-media/releases/tag/v1.13.4
 [v1.13.3]: https://github.com/normalee1993/cascade-media/releases/tag/v1.13.3
 [v1.13.2]: https://github.com/normalee1993/cascade-media/releases/tag/v1.13.2
 [v1.13.1]: https://github.com/normalee1993/cascade-media/releases/tag/v1.13.1

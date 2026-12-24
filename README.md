@@ -462,7 +462,7 @@ All configuration is done via the `.env` file (see `.env.example` for a template
 | `FAVORITES_TO_PROFILE` | | Radarr quality profile **name** a hearted movie is moved to. Required when the job is enabled. |
 | `FAVORITES_TAG` | `favorites` | Tag written to Radarr and Sonarr (created if missing). Lowercase `a-z`, `0-9`, `-`. |
 | `FAVORITES_TAG_SERIES` | `true` | Also tag hearted shows (and shows with a hearted season/episode) in Sonarr. `false` = movies only. |
-| `FAVORITES_SAB_PRIORITY` | `high` | SABnzbd priority for an upgraded movie's download: `low`, `normal`, `high`, `force`. `normal` leaves it alone. |
+| `FAVORITES_SAB_PRIORITY` | `high` | SABnzbd priority for an upgraded movie's download: `low`, `normal`, `high`, `force`. `normal` leaves it alone; `high` and `force` only ever raise a job. A paused job is not touched. |
 | `FAVORITES_CHECK_INTERVAL_SECONDS` | `45` | How often to look for new hearts. Rides on the playback check, so values below `PLAYBACK_CHECK_INTERVAL` have no extra effect. |
 | `FAVORITES_JELLYFIN_USER_IDS` | `JELLYFIN_USER_IDS` | Comma-separated Jellyfin user IDs whose hearts count. |
 
@@ -519,7 +519,7 @@ Clears the series from the database and reprocesses it. Use this if monitoring g
 ```bash
 docker exec cascade-media python /app/media_automation.py
 ```
-Runs the full polling cycle immediately: checks for new series, checks watch progress, cleans up stale DB entries.
+Runs the full polling cycle immediately: checks for new series, checks watch progress, cleans up stale DB entries. If one step fails, the others still run, and the last log line names it.
 
 ### Process a Single Series (Webhook Mode)
 ```bash
@@ -726,6 +726,10 @@ cascade-media holds full-admin API keys for Sonarr, Radarr, Seerr, Jellyfin and 
 
 **Want to change what season is fully monitored**
 - Use the `reprocess` command after adjusting the request in Seerr.
+
+**Some episodes of an unlocked season are missing**
+- Up to v1.13.3, episodes that were announced *after* a season was unlocked were never fetched. v1.13.4 fixes that and fetches the missed ones once, by itself, at the first poll after the update. It leaves episodes alone whose files were deleted.
+- If the log says that too many were found and nothing was changed, switch on the season and its episodes in Sonarr and start a search there.
 
 **Watch progress not triggering next season**
 - Verify the user's Jellyfin ID is in `JELLYFIN_USER_IDS`.

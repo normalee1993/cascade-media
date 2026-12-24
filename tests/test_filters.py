@@ -392,10 +392,9 @@ class CascadeApplyMonitoringTests(unittest.TestCase):
     sonarr_put(f"/episode/{id}", ep) for every episode, taking ~4 seconds.
     Sonarr's auto-search-on-add enumerated episode IDs at T≈0.1s and had
     pushed NZBs to SABnzbd before that loop could complete. The fix collapses
-    the loop to two bulk PUT /episode/monitor calls plus one PUT /series/{id}
-    season-level update — issued in that order, with the series PUT first so
-    season-level monitor=False stops Sonarr's auto-search before any episode
-    work begins."""
+    the loop to two bulk PUT /episode/monitor calls plus one season-level update,
+    which goes first. Since v1.13.4 that is POST /seasonpass: PUT /series/{id}
+    also set every episode of a changed season behind our back."""
 
     def _series_detail(self, all_seasons):
         return {
@@ -423,7 +422,7 @@ class CascadeApplyMonitoringTests(unittest.TestCase):
 
     def test_uses_bulk_endpoint_not_per_episode_loop(self):
         """For the 56-episode Killer Cases case, the new code should issue:
-          - 1× PUT /series/{id} (season-level flags)
+          - 1× POST /seasonpass (season-level flags)
           - 1× PUT /episode/monitor (unmonitor list)
           - 0–1× PUT /episode/monitor (monitor list — empty if previews already on)
         and ZERO calls to /episode/{id}. The whole point of the fix."""
@@ -433,6 +432,7 @@ class CascadeApplyMonitoringTests(unittest.TestCase):
 
         with patch.object(media_automation, "DRY_RUN", False), \
              patch.object(media_automation, "sonarr_get", return_value=series_detail), \
+             patch.object(media_automation, "sonarr_post") as mock_post, \
              patch.object(media_automation, "sonarr_put") as mock_put:
             media_automation.apply_monitoring(
                 series_id=1, title="Killer Cases", episodes=episodes,
@@ -446,34 +446,37 @@ class CascadeApplyMonitoringTests(unittest.TestCase):
             any(ep.startswith("/episode/") and ep != "/episode/monitor" for ep in endpoints),
             f"unexpected per-episode PUTs: {endpoints}",
         )
-        # Series-level update happened exactly once
-        self.assertEqual(endpoints.count("/series/1"), 1)
+        # Season-level update happened exactly once, and not by PUT /series
+        self.assertEqual([c.args[0] for c in mock_post.call_args_list], ["/seasonpass"])
+        self.assertEqual(set(endpoints), {"/episode/monitor"})
         # At least one bulk monitor call (the unmonitor list — 50 unwanted episodes)
         self.assertGreaterEqual(endpoints.count("/episode/monitor"), 1)
         self.assertLessEqual(endpoints.count("/episode/monitor"), 2)
 
-    def test_series_put_fires_before_episode_monitor(self):
+    def test_season_flags_go_before_episode_monitor(self):
         """Ordering matters: season-level monitor=False on S2-7 must hit Sonarr
         before any episode flip, so Sonarr's auto-search is gated as early as
         possible."""
         all_seasons = {1, 2, 3, 4}
         episodes = self._episodes({1: 5, 2: 5, 3: 5, 4: 5})
+        sonarr = MagicMock()
 
         with patch.object(media_automation, "DRY_RUN", False), \
              patch.object(media_automation, "sonarr_get",
                           return_value=self._series_detail(all_seasons)), \
-             patch.object(media_automation, "sonarr_put") as mock_put:
+             patch.object(media_automation, "sonarr_post", sonarr), \
+             patch.object(media_automation, "sonarr_put", sonarr):
             media_automation.apply_monitoring(
                 series_id=1, title="Show", episodes=episodes,
                 target_seasons={1}, all_seasons=all_seasons,
             )
 
-        endpoints = [c.args[0] for c in mock_put.call_args_list]
-        series_idx = endpoints.index("/series/1")
+        endpoints = [c.args[0] for c in sonarr.call_args_list]
+        flags_idx = endpoints.index("/seasonpass")
         monitor_indices = [i for i, e in enumerate(endpoints) if e == "/episode/monitor"]
         self.assertTrue(monitor_indices, "expected at least one /episode/monitor call")
-        self.assertLess(series_idx, min(monitor_indices),
-                        f"series PUT must precede all episode/monitor PUTs; got {endpoints}")
+        self.assertLess(flags_idx, min(monitor_indices),
+                        f"season flags must precede all episode/monitor PUTs; got {endpoints}")
 
     def test_bulk_unmonitor_payload_targets_correct_episodes(self):
         """The unmonitor list must contain only the to-be-skipped episodes
@@ -487,6 +490,7 @@ class CascadeApplyMonitoringTests(unittest.TestCase):
         with patch.object(media_automation, "DRY_RUN", False), \
              patch.object(media_automation, "sonarr_get",
                           return_value=self._series_detail(all_seasons)), \
+             patch.object(media_automation, "sonarr_post"), \
              patch.object(media_automation, "sonarr_put") as mock_put:
             media_automation.apply_monitoring(
                 series_id=1, title="Show", episodes=episodes,
@@ -507,9 +511,9 @@ class CascadeApplyMonitoringTests(unittest.TestCase):
         self.assertEqual(len(unmonitored_ids), 9)
 
     def test_no_changes_means_no_bulk_calls(self):
-        """If episodes are already in their target state, only the series PUT
-        fires — no /episode/monitor calls. Avoids unnecessary API traffic in
-        the 15s/10s/20s/30s re-apply passes."""
+        """If episodes are already in their target state, only the season flag
+        that is wrong is sent — no /episode/monitor calls. Avoids unnecessary API
+        traffic in the 15s/10s/20s/30s re-apply passes."""
         all_seasons = {1, 2}
         # Episode state already matches what we want: S1 all monitored, S2 only E01.
         episodes = [
@@ -522,6 +526,7 @@ class CascadeApplyMonitoringTests(unittest.TestCase):
         with patch.object(media_automation, "DRY_RUN", False), \
              patch.object(media_automation, "sonarr_get",
                           return_value=self._series_detail(all_seasons)), \
+             patch.object(media_automation, "sonarr_post") as mock_post, \
              patch.object(media_automation, "sonarr_put") as mock_put:
             changes = media_automation.apply_monitoring(
                 series_id=1, title="Show", episodes=episodes,
@@ -529,9 +534,9 @@ class CascadeApplyMonitoringTests(unittest.TestCase):
             )
 
         self.assertEqual(changes, 0)
-        endpoints = [c.args[0] for c in mock_put.call_args_list]
-        self.assertEqual(endpoints, ["/series/1"],
-                         f"expected only the series PUT; got {endpoints}")
+        mock_put.assert_not_called()
+        self.assertEqual([c.args for c in mock_post.call_args_list], [("/seasonpass", {
+            "series": [{"id": 1, "seasons": [{"seasonNumber": 2, "monitored": False}]}]})])
 
 
 class SchedulerWebhookHardeningTests(unittest.TestCase):
@@ -1084,12 +1089,14 @@ class ApiNoneResponseContractTests(unittest.TestCase):
         ]
         with patch.object(media_automation, "DRY_RUN", False), \
              patch.object(media_automation, "sonarr_get", return_value=None), \
+             patch.object(media_automation, "sonarr_post") as mock_post, \
              patch.object(media_automation, "sonarr_put") as mock_put:
             changes = media_automation.apply_monitoring(
                 series_id=1, title="Show", episodes=episodes,
                 target_seasons={1}, all_seasons={1},
             )
         self.assertEqual(changes, 0)
+        mock_post.assert_not_called()
         mock_put.assert_not_called()
 
 
@@ -1108,6 +1115,7 @@ class CleanupStaleDbGuardTests(unittest.TestCase):
             CREATE TABLE processed_series (sonarr_id INTEGER PRIMARY KEY, title TEXT, processed_at TEXT);
             CREATE TABLE unlocked_seasons (sonarr_id INTEGER, season_number INTEGER, unlocked_by TEXT, unlocked_at TEXT);
             CREATE TABLE priority_boosts (sonarr_id INTEGER, season_number INTEGER, boosted_at TEXT);
+            CREATE TABLE episode_boosts (sonarr_id INTEGER, season_number INTEGER, episode_number INTEGER, boosted_at TEXT);
             """
         )
         # Seed three processed series.

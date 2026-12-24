@@ -50,6 +50,15 @@ class TimeLimitTests(FavoritesTestCase):
                 self.assert_quiet(self.run_with(name, match))
         self.assertEqual({r[2] for r in self.ledger().values()}, {"upgraded"})
 
+    def test_the_downloads_are_looked_at_in_the_next_pass(self):
+        """Out of time is not "looked and found nothing", which would have to wait some minutes."""
+        self.run_pass()
+        for trouble, looked in ((media_automation.BudgetExceeded("time is up"), False), (RuntimeError("down"), True)):
+            favorites._state["last_slow_priority"] = None
+            with self.stop_at("radarr_get", "/queue", trouble):
+                self.assert_quiet(self.run_pass())
+            self.assertEqual(favorites._state["last_slow_priority"] is not None, looked, trouble)
+
     def run_with(self, name, match):
         with self.stop_at(name, match):
             return self.run_pass()

@@ -48,7 +48,8 @@ SECRET_RE = re.compile(r"(KEY|SECRET|PASS|PASSWORD|TOKEN)$")
 MAY_SHRINK = {"app_state", "job_runs"}
 # Every poll removes the rows of shows that are gone from Sonarr.
 SHRINKS_WITH_SONARR = {"processed_series": "sonarr_id", "unlocked_seasons": "sonarr_id, season_number",
-                       "priority_boosts": "sonarr_id, season_number"}
+                       "priority_boosts": "sonarr_id, season_number",
+                       "episode_boosts": "sonarr_id, season_number, episode_number"}
 
 
 class Problem(Exception):
@@ -329,7 +330,8 @@ def _may_show(field):
 
 def lost_show_rows(saved, live):
     """Compare the tables about shows row by row. Rows of a show that is gone are
-    normal (a note); every other missing row is a loss."""
+    normal (a note); every other missing row is a loss. The two boost tables only
+    mark downloads that were moved up, so there a show we don't know is enough."""
     problems = []
 
     def rows(conn, table, columns):
@@ -339,11 +341,13 @@ def lost_show_rows(saved, live):
             return set()
 
     shows = rows(live, "processed_series", "sonarr_id")
+    here = {row[0] for row in shows}
     removed = {row[0] for row in rows(saved, "processed_series", "sonarr_id") - shows}
     for table, columns in SHRINKS_WITH_SONARR.items():
         before = rows(saved, table, columns)
         missing = before - rows(live, table, columns)
-        lost = [row for row in missing if row[0] not in removed]
+        lost = [row for row in missing
+                if (row[0] in here if table.endswith("_boosts") else row[0] not in removed)]
         if lost:
             problems.append(f"Table {table} lost {len(lost)} rows of shows that were not removed")
         elif table == "processed_series" and missing and (not shows or len(missing) > max(5, len(before) // 10)):

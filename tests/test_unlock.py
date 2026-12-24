@@ -220,8 +220,9 @@ class Bug2WatchE01UnlocksThatSeasonTests(_Base):
                       if c.args[1].get("seasonNumber") == 4
                       and c.args[1].get("name") == "SeasonSearch"]
         self.assertEqual(len(s04_search), 1)
-        # Unmonitored S04 episodes were monitored (10 puts).
-        self.assertEqual(put.call_count, 10)
+        # Unmonitored S04 episodes were monitored (one bulk call).
+        put.assert_called_once_with(
+            "/episode/monitor", {"episodeIds": list(range(401, 411)), "monitored": True}, session=None)
         # Boosted S04 with force_e02=True.
         boost.assert_any_call(self.conn, self.SERIES_ID, 4, self.SERIES_NAME,
                               force_e02=True, session=None, stop_event=None)
@@ -252,9 +253,9 @@ class UnlockAndDownloadSeasonHelperTests(_Base):
 
     def _episodes(self):
         return [
-            _sonarr_ep(1, 4, 1, monitored=True),    # already monitored -> no put
-            _sonarr_ep(2, 4, 2, monitored=False),   # -> put
-            _sonarr_ep(3, 4, 3, monitored=False),   # -> put
+            _sonarr_ep(1, 4, 1, monitored=True),    # already monitored -> not sent
+            _sonarr_ep(2, 4, 2, monitored=False),   # -> sent
+            _sonarr_ep(3, 4, 3, monitored=False),   # -> sent
             _sonarr_ep(99, 5, 1, monitored=False),  # other season -> ignored
         ]
 
@@ -268,12 +269,11 @@ class UnlockAndDownloadSeasonHelperTests(_Base):
                 "tester", eps, force_e02=True)
 
         self.assertTrue(result)
-        # Only the two unmonitored S04 episodes were PUT.
-        self.assertEqual(put.call_count, 2)
-        put_ids = {c.args[0] for c in put.call_args_list}
-        self.assertEqual(put_ids, {"/episode/2", "/episode/3"})
-        # One SeasonSearch for S04.
-        post.assert_called_once()
+        # Only the two unmonitored S04 episodes were sent, in one call.
+        put.assert_called_once_with(
+            "/episode/monitor", {"episodeIds": [2, 3], "monitored": True}, session=None)
+        # The season itself, then one SeasonSearch for S04.
+        self.assertEqual([c.args[0] for c in post.call_args_list], ["/seasonpass", "/command"])
         self.assertEqual(post.call_args.args[1]["seasonNumber"], 4)
         # Marked unlocked + boosted with force_e02 propagated.
         self.assertTrue(media_automation.is_season_unlocked(self.conn, self.SERIES_ID, 4))
@@ -350,8 +350,9 @@ class CheckActivePlaybackRegressionTests(_Base):
             media_automation.check_active_playback(self.conn)
 
         self.assertTrue(media_automation.is_season_unlocked(self.conn, self.SERIES_ID, 4))
-        self.assertEqual(put.call_count, 10)
-        post.assert_called_once()
+        put.assert_called_once_with(
+            "/episode/monitor", {"episodeIds": list(range(401, 411)), "monitored": True}, session=None)
+        self.assertEqual([c.args[0] for c in post.call_args_list], ["/seasonpass", "/command"])
         self.assertEqual(post.call_args.args[1]["seasonNumber"], 4)
         # force_e02=True preserved for the playback path.
         boost.assert_called_once_with(self.conn, self.SERIES_ID, 4, self.SERIES_NAME,
