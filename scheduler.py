@@ -25,7 +25,7 @@ import json
 
 import requests
 
-from security_utils import safe_log
+from security_utils import redact, safe_log
 
 # The playback check now runs IN-PROCESS in playback_check_loop (no subprocess
 # per interval). media_automation owns all the playback logic; the scheduler
@@ -36,6 +36,9 @@ import media_automation
 from webui import server as webui_server
 # The favorites job rides on the playback loop (same thread, conn and session).
 import favorites
+import alerts
+import db
+import settings
 
 logging.basicConfig(
     level=logging.INFO,
@@ -158,6 +161,12 @@ def _run_tracked(cmd, timeout):
     with _children_lock:
         _live_children.add(proc)
     try:
+        try:
+            # When memory runs out the kernel should stop this child, not the scheduler.
+            with open(f"/proc/{proc.pid}/oom_score_adj", "w") as f:
+                f.write("500")
+        except OSError:
+            pass
         try:
             proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -587,50 +596,98 @@ def start_webhook_server(server):
         log.error(f"Webhook server error: {e}", exc_info=True)
 
 
+# What the discovery child means by its exit codes.
+TRAKT_EXIT_REASONS = {3: "database read-only", 4: "watched history unreadable"}
+
+
+def _record_run_start(job, cmd):
+    """Note in job_runs that a run begins. Returns its id, or None for a dry run
+    or if it did not work: the record must never stop the run itself."""
+    try:
+        if "--dry-run" in cmd or settings.value("DRY_RUN"):
+            return None
+        conn = db.connect(busy_ms=5000)
+        try:
+            return db.job_start(conn, job)
+        finally:
+            conn.close()
+    except Exception as e:
+        log.warning(f"Could not note the start of the {job} run: {e}")
+        return None
+
+
+def _record_run_end(run_id, ok, reason=None):
+    """Note how the run ended, next to what the child wrote into the row itself."""
+    if run_id is None:
+        return
+    try:
+        conn = db.connect(busy_ms=5000)
+        try:
+            db.job_end(conn, run_id, ok, **({"reason": reason} if reason else {}))
+        finally:
+            conn.close()
+    except Exception as e:
+        log.warning(f"Could not note the end of run {run_id}: {e}")
+
+
 def run_trakt_script(args=None):
-    """Run the Trakt discovery script."""
+    """Run the Trakt discovery script and record the run in job_runs."""
     if not trakt_lock.acquire(blocking=False):
         log.info("Trakt discovery already running, skipping")
         return False
 
+    run_id, ok, reason = None, False, "could not run"
     try:
         cmd = [sys.executable, "/app/trakt_discovery.py"]
         if args:
             cmd.extend(args)
+        run_id = _record_run_start("discovery", cmd)
         log.info(f"Running: {' '.join(cmd)}")
         result = _run_tracked(cmd, timeout=TRAKT_SCRIPT_TIMEOUT)
         if result.returncode != 0:
+            reason = TRAKT_EXIT_REASONS.get(result.returncode, f"exit {result.returncode}")
             log.error(f"Trakt script exited with code {result.returncode}")
             return False
+        ok, reason = True, None
         return True
     except subprocess.TimeoutExpired:
+        reason = "timeout"
         log.error(f"Trakt script timed out after {TRAKT_SCRIPT_TIMEOUT}s")
         return False
     except Exception as e:
         log.error(f"Failed to run Trakt script: {e}", exc_info=True)
         return False
     finally:
+        _record_run_end(run_id, ok, reason)
         trakt_lock.release()
 
 
 # Playback-loop watchdog state. The in-process loop has no subprocess hard
 # timeout, and requests' timeout=30 is per-read, so a slow-drip upstream response
-# can block the loop thread indefinitely. The loop stamps a heartbeat after each
-# iteration; playback_watchdog_loop() restarts a stalled loop under a new
+# can block the loop thread indefinitely. The loop stamps a heartbeat before and
+# after each step; playback_watchdog_loop() restarts a stalled loop under a new
 # generation number (the stale thread exits if it ever wakes) and do_GET reports
 # 503 while it is stalled so the container shows unhealthy.
+#   step      the step that runs now, None between steps
+#   hung      the step of the last stall
+#   restarts  when the watchdog had to start a fresh loop (UTC ISO, last 24 h)
 PLAYBACK_STALL_SECONDS = max(10 * PLAYBACK_CHECK_INTERVAL, 15 * 60)
 _playback_state_lock = threading.Lock()
-_playback_state = {"heartbeat": None, "generation": 0, "disabled": False}
+_playback_state = {"heartbeat": None, "generation": 0, "disabled": False,
+                   "step": None, "hung": None, "restarts": []}
 
 
-def _playback_heartbeat():
+def _playback_heartbeat(step=None, generation=None):
+    """Stamp a sign of life, and which step runs now. A replaced loop
+    (`generation` is over) must not stamp for the one that took its place."""
     with _playback_state_lock:
-        _playback_state["heartbeat"] = time.monotonic()
+        if generation is None or generation == _playback_state["generation"]:
+            _playback_state["heartbeat"] = time.monotonic()
+            _playback_state["step"] = step
 
 
 def playback_loop_stalled(now=None):
-    """True if the playback loop is running but hasn't finished an iteration
+    """True if the playback loop is running but hasn't finished a step
     within PLAYBACK_STALL_SECONDS."""
     now = time.monotonic() if now is None else now
     with _playback_state_lock:
@@ -646,22 +703,95 @@ def _start_playback_thread():
         _playback_state["generation"] += 1
         generation = _playback_state["generation"]
         _playback_state["heartbeat"] = time.monotonic()
+        _playback_state["step"] = None
     thread = threading.Thread(target=playback_check_loop, args=(generation,),
                               daemon=True, name=f"playback-{generation}")
     thread.start()
     return thread
 
 
+# How often the watchdog thread also looks for silent stops (alerts.tick).
+ALERT_TICK_SECONDS = 15 * 60
+
+
+def _recent_restarts():
+    """The loop restarts of the last 24 hours. Call with _playback_state_lock held."""
+    since = db.iso(datetime.now(timezone.utc) - timedelta(hours=24))
+    return [when for when in _playback_state["restarts"] if when >= since]
+
+
+def _alert_tick():
+    """Let alerts.tick() look for silent stops, on a connection of its own.
+    Whatever goes wrong there must never stop the watchdog."""
+    try:
+        with _playback_state_lock:
+            restarts = _recent_restarts()
+            playback = {"restarts": restarts, "disabled": _playback_state["disabled"],
+                        "step": _playback_state["hung" if restarts else "step"]}
+        conn = db.connect(busy_ms=5000)
+        try:
+            alerts.tick(conn, media_automation, playback=playback)
+        finally:
+            conn.close()
+    except Exception as e:
+        log.error(f"The check for silent stops failed: {redact(e)}", exc_info=True)
+
+
 def playback_watchdog_loop(check_every=60):
-    """Restart the playback loop if it stalls (S40)."""
+    """Restart the playback loop if it stalls (S40), and look for silent stops
+    every ALERT_TICK_SECONDS."""
+    last_tick = None
     while not shutdown_event.wait(check_every):
         if playback_loop_stalled():
             with _playback_state_lock:
                 stale_for = time.monotonic() - (_playback_state["heartbeat"] or 0)
-            log.error(f"Playback check loop stalled for {stale_for:.0f}s "
+                step = _playback_state["step"]
+                _playback_state["hung"] = step
+                _playback_state["restarts"] = _recent_restarts() + [db.iso()]
+            where = f"in the step '{step}'" if step else "outside any step"
+            log.error(f"Playback check loop stalled for {stale_for:.0f}s {where} "
                       f"(limit {PLAYBACK_STALL_SECONDS}s) — likely a hung upstream "
                       f"request. Starting a fresh loop.")
             _start_playback_thread()
+        if last_tick is None or time.monotonic() - last_tick >= ALERT_TICK_SECONDS:
+            last_tick = time.monotonic()
+            _alert_tick()
+
+
+# How often each step has failed in a row; only the loop thread touches it.
+_step_failures = {}
+
+
+def _loop_step(name, fn, conn, seconds=None, generation=None):
+    """One step of the playback loop: fn(), with its own error boundary, its own
+    time limit for service calls (None = none), a heartbeat before and after, and
+    no transaction left open. Returns True if it ran through."""
+    _playback_heartbeat(name, generation)
+    try:
+        if seconds is None:
+            fn()
+        else:
+            with media_automation.call_policy(seconds):
+                fn()
+        _step_failures.pop(name, None)
+        return True
+    except Exception as e:
+        # One traceback per series of failures: the loop comes by every few seconds.
+        failures = _step_failures[name] = _step_failures.get(name, 0) + 1
+        log.error(f"Playback loop: the step '{name}' failed"
+                  f"{f' ({failures} times in a row)' if failures > 1 else ''}: {redact(e)}",
+                  exc_info=failures == 1)
+        return False
+    finally:
+        # An open transaction would block every other process's writes until the
+        # next pass, and be committed there half done.
+        try:
+            if conn.in_transaction is True:
+                log.error(f"Playback loop: the step '{name}' left a transaction open; rolling back")
+                conn.rollback()
+        except Exception as e:
+            log.error(f"Playback loop: could not roll back after the step '{name}': {redact(e)}")
+        _playback_heartbeat(None, generation)
 
 
 def playback_check_loop(generation=None):
@@ -680,11 +810,11 @@ def playback_check_loop(generation=None):
         long SABnzbd-queue wait (~120s) and the boost retry-backoffs become
         interruptible: a SIGTERM returns from the wait immediately instead of
         freezing this thread / delaying container shutdown.
-      - The per-iteration call is wrapped in try/except so any playback failure
-        is logged and the loop continues — it must NEVER crash the scheduler.
+      - Every step runs in _loop_step(), so any failure is logged and the next
+        step still runs — it must NEVER crash the scheduler.
       - The old 600s subprocess hard-timeout is gone, and timeout=30 is only a
         per-read timeout, so a slow-drip upstream can still block a call. Each
-        iteration stamps a heartbeat; playback_watchdog_loop() replaces a stalled
+        step stamps a heartbeat; playback_watchdog_loop() replaces a stalled
         loop (new `generation`) and this thread exits if it ever wakes up stale.
     """
     if generation is None:
@@ -709,24 +839,25 @@ def playback_check_loop(generation=None):
             return  # finally closes conn
         session = requests.Session()
 
+        # (name, what to call, time limit in seconds for its service calls)
+        steps = (
+            # No limit: unlocking a season waits SABNZBD_QUEUE_WAIT_SECONDS on purpose
+            # before it raises the downloads; a limit would silently drop that.
+            ("playback", lambda: media_automation.check_active_playback(
+                conn, session=session, stop_event=shutdown_event), None),
+            # No-op unless FAVORITES_ENABLED; self-throttled to its own interval.
+            ("favorites", lambda: favorites.check_favorites(
+                conn, session=session, stop_event=shutdown_event), 60),
+        )
+
         while not shutdown_event.is_set() and _current():
-            try:
-                media_automation.check_active_playback(
-                    conn, session=session, stop_event=shutdown_event
-                )
-            except Exception as e:
-                # Error boundary: a playback failure must never crash the scheduler.
-                log.error(f"Error in playback check loop: {e}", exc_info=True)
-            try:
-                # No-op unless FAVORITES_ENABLED; self-throttled to its own interval.
-                favorites.check_favorites(conn, session=session, stop_event=shutdown_event)
-            except Exception as e:
-                # Same boundary: a favorites failure must never stop playback checks.
-                log.error(f"Error in favorites check: {e}", exc_info=True)
+            for name, fn, seconds in steps:
+                if shutdown_event.is_set() or not _current():
+                    break
+                _loop_step(name, fn, conn, seconds, generation)
             if not _current():
                 log.warning("Stale playback loop woke up after being replaced; exiting")
                 break
-            _playback_heartbeat()
             # wait() returns True if event was set during the wait — break promptly on SIGTERM
             if shutdown_event.wait(PLAYBACK_CHECK_INTERVAL):
                 break
@@ -821,6 +952,12 @@ def main():
     # Register graceful-shutdown handlers (must be done in main thread)
     signal.signal(signal.SIGTERM, _handle_shutdown_signal)
     signal.signal(signal.SIGINT, _handle_shutdown_signal)
+
+    # Create the newer tables once, before any thread or child could want them.
+    try:
+        db.connect().close()
+    except Exception as e:
+        log.error(f"Could not prepare the database: {e}")
 
     # Build webhook server up front so we hold a reference for .shutdown().
     # BoundedThreadingHTTPServer handles each request in its own (daemon) thread,
