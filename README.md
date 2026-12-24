@@ -335,7 +335,7 @@ Then open `http://<server-ip>:9292` and log in with any username and that passwo
 - Settings saved in the GUI are stored in `gui_settings.json` next to the database (inside your data folder) and **take precedence over `.env`**. Each setting shows where its current value comes from (`From .env`, `Set here`, or the default), and anything set in the GUI can be reverted to its `.env` value with one click.
 - Poll and discovery runs read settings fresh every time, so most changes apply on the next run. Settings marked **Needs restart** (service URLs/keys, schedules, the webhook secret) are read by the long-running scheduler; the GUI shows a **Restart now** button after you save one. The restart happens inside the container — no `docker compose` needed.
 - API keys and passwords are write-only: the page shows whether one is set, never its value.
-- The **Trakt discovery** page shows whether Trakt is connected. If it has never been connected, or the sign-in expired or was revoked, press **Connect Trakt**: the page shows a short code to enter at trakt.tv/activate and updates itself once you approve it. This replaces `docker exec ... trakt_discovery.py auth`, and works straight after saving the client ID and secret — no restart.
+- The **Trakt discovery** page shows whether Trakt is connected. If it has never been connected, or the sign-in expired or was revoked, press **Connect Trakt**: the page shows a short code and the address to enter it at, and updates itself once you approve it. This replaces `docker exec ... trakt_discovery.py auth`, and works straight after saving the client ID — no restart.
 - **Test connections** runs the same checks as the [`validate`](#validate--check-every-integration) command against the saved settings.
 - `WEBHOOK_PORT`, `WEBUI_PORT`, `WEBUI_PASSWORD` and `DATA_DIR` are part of how the container is created (port and volume mappings), so they stay in `.env`.
 
@@ -662,7 +662,7 @@ chown -R 99:100 /path/to/your/data/dir
 Docker's `json-file` driver is configured in `docker-compose.yml` to cap logs at 10MB per file × 5 files (~50MB total). Rotation is automatic — `docker logs cascade-media` always works regardless of how long the container has been running.
 
 ### Graceful shutdown
-The scheduler handles SIGTERM and SIGINT cleanly. `docker stop cascade-media` typically exits in ~1 second: the background loops wake from their sleeps, the webhook HTTP server is shut down, and the worker pool cancels pending tasks. `docker-compose.yml` sets `stop_grace_period: 30s` to give the scheduler room to drain in-flight subprocess work before Docker escalates to SIGKILL.
+The scheduler handles SIGTERM and SIGINT cleanly. `docker stop cascade-media` typically exits in ~1 second: the background loops wake from their sleeps, the webhook HTTP server is shut down, and the worker pool cancels pending tasks. If a Trakt renewal is on its way at that moment, the stop waits until the new sign-in is saved, 25 seconds at most *(v1.13.3+)*. `docker-compose.yml` sets `stop_grace_period: 30s` to give the scheduler room to drain in-flight subprocess work before Docker escalates to SIGKILL.
 
 ## How the Database Works
 
@@ -732,10 +732,11 @@ cascade-media holds full-admin API keys for Sonarr, Radarr, Seerr, Jellyfin and 
 - Check that the watch threshold has been met (default 75%).
 - Run `docker exec cascade-media python /app/media_automation.py` to trigger a manual check.
 
-**Got a "Trakt token refresh FAILED" or "Database readonly" alert email**
+**Got an alert email about the Trakt sign-in or "Database readonly"**
+- "Trakt needs a new sign-in", "Token persistence failure" or "The Trakt sign-in has ended": sign in again (below). "Trakt refuses to renew the sign-in": the mail names Trakt's reason, usually a wrong client ID or secret. "The Trakt sign-in could not be renewed": nothing to do, it is tried again.
 - Check who owns the database file on the host, in the folder that is mapped to `/data` (`DATA_DIR`): `stat <data folder>/media_automation.db` — it should say uid 99, gid 100, mode 0660. If the container can't write to the DB, the new sign-in is lost *after* Trakt has already replaced the old one, locking you out until you sign in again.
 - Fix it in the server's own terminal: `chown 99:100 <data folder>/media_automation.db*` and `chmod 660 <data folder>/media_automation.db*`. This can't be done with `docker exec`: since v1.11.0 even root inside the container has no right to change file owners.
-- Sign in again (~1 min): **Reconnect Trakt** in the [Web GUI](#web-gui), or `docker exec cascade-media python -u /app/trakt_discovery.py auth`. Visit the URL it shows (`https://trakt.tv/activate`), enter the 8-character code, approve. The new sign-in is saved automatically.
+- Sign in again (~1 min): **Reconnect Trakt** in the [Web GUI](#web-gui), or `docker exec cascade-media python -u /app/trakt_discovery.py auth`. Visit the address it shows, enter the 8-character code, approve. The new sign-in is saved automatically.
 - Confirm with `docker exec cascade-media python -u /app/trakt_discovery.py discover --dry-run` — should show "Loaded N watched shows / movies from Trakt history" with no readonly errors.
 
 **Got a "has not answered for 3 hours" alert** *(v1.13.2+)*

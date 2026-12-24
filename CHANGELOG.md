@@ -12,21 +12,22 @@ Trakt moves its sign-in to a new address and closes the old one on 1 February 20
 
 ### Fixed
 - **The Trakt sign-in uses `https://auth.trakt.tv`:** connecting on the settings page, connecting on the command line, and the renewal every few days.
-- **A renewal can no longer lose the sign-in.** Trakt's renewal tokens work once, so now only one process renews at a time, only when the database can be written, and stopping the container waits until the new sign-in is stored.
+- **A renewal can no longer lose the sign-in.** Trakt's renewal tokens work once, so now only one process renews at a time, only when the database can be written, and stopping the container waits (up to 25 seconds) until the new sign-in is stored.
 - **After a failed renewal the alert says what Trakt answered** and whether you have to do something. It is sent once and repeated after three days, not every night.
-- **Test connections, `validate` and `status` never renew the sign-in.** They could before, and used up a renewal.
+- **Test connections and `validate` never renew the sign-in.** They could before, and used up a renewal.
 
 ### Changed
 - The Trakt client secret is optional: newer Trakt apps have none.
 - The help texts name the place where Trakt keeps its apps now, https://developer.trakt.tv/apps.
-- The settings page says: "Cascade Media uses Trakt but is not endorsed or certified by Trakt".
+- The settings page asks you to reconnect as soon as Trakt stops renewing the sign-in, and says: "Cascade Media uses Trakt but is not endorsed or certified by Trakt".
+- Unraid template: `--stop-timeout=30`, the same time to stop as in `docker-compose.yml`. A container that was already added keeps its old value; add it under *Extra Parameters*.
 
 ### Upgrade notes
 - Press **Reconnect** on the Trakt discovery page once after the update. It proves that the new address works for you.
 - From 1 February 2027 on, don't go back to a version before this one.
 
 ### Notes
-- SemVer: PATCH. No new settings, no new tables. 794 unit tests.
+- SemVer: PATCH. No new settings, no new tables. 801 unit tests.
 
 ## [v1.13.2] - 2026-12-24
 

@@ -584,7 +584,7 @@ class AnswerTests(TraktCase):
         for name, reply in (("401", INVALID_CLIENT),
                             ("403", (403, {"error": "forbidden", "error_description": "App is not approved"})),
                             ("400", (400, {"error": "invalid_request", "error_description": "redirect_uri is off"}))):
-            self.again(name, reply, 24 * 60, messages=1)
+            self.again(name, reply, 20 * 60, messages=1)
             said = " ".join(self.sent[0])
             self.assertIn(reply[1]["error"], said)
             self.assertIn(reply[1]["error_description"], said)
@@ -594,6 +594,51 @@ class AnswerTests(TraktCase):
         self.trakt.replies[TOKEN] = [INVALID_CLIENT]
         self.get()
         self.assertIn("invalid_client", "\n".join(self.lines(logging.WARNING)))
+
+    def test_broken_encryption_after_sending_is_not_offline(self):
+        broken = requests.exceptions.SSLError(urllib3.exceptions.SSLError(
+            "[SSL: DECRYPTION_FAILED_OR_BAD_RECORD_MAC] decryption failed or bad record mac"))
+        self.again("bad record", broken, 6 * 60)
+
+    def test_the_end_is_told_although_a_milder_alert_went_out(self):
+        self.store(days=2, hours=1)
+        self.trakt.replies[TOKEN] = [NEVER_SENT["refused"], FIREWALL]
+        for _ in range(3):
+            self.get()
+            self.clock.advance(hours=24)
+        self.assertIsNone(self.get())
+        self.assertEqual([s for s, _ in self.sent], ["The Trakt sign-in could not be renewed",
+                                                     "The Trakt sign-in has ended"])
+        self.sent.clear()
+        self.trakt.replies[TOKEN] = [GOOD]
+        self.clock.advance(hours=24)
+        self.assertEqual(self.get(), NEW)
+        self.assertEqual([s for s, _ in self.sent], ["Trakt is connected again"])
+
+    def test_the_all_clear_holds_nobody_up(self):
+        self.store(days=2)
+        self.trakt.replies[TOKEN] = [FIREWALL, GOOD]
+        self.get()
+        seen = []
+
+        def deliver(subject, message, *args, **kwargs):
+            with db.lock("trakt-renew") as free:
+                seen.append((subject, free, signal.SIGTERM in signal.pthread_sigmask(signal.SIG_BLOCK, [])))
+            return {"webhook": (True, 204), "email": None}
+        self.clock.advance(hours=2)
+        with patch.object(alerts, "deliver", deliver):
+            self.assertEqual(self.get(), NEW)
+        self.assertEqual(seen, [("Trakt is connected again", True, False)])
+
+    def test_an_odd_end_date_does_not_cost_the_sign_in(self):
+        for odd in ("604800.0", "7d", 10 ** 12, [1], None):
+            with self.subTest(odd=odd):
+                self.trakt.calls.clear()
+                self.store(days=2)
+                self.trakt.replies[TOKEN] = [(200, {**GOOD[1], "expires_in": odd})]
+                self.assertEqual(self.get(), NEW)
+                self.assertEqual(self.row(), (NEW, NEW_REFRESH))
+        self.assertEqual(self.sent, [])
 
     def test_unknown(self):
         for name, error in MAYBE_SENT.items():
@@ -653,11 +698,11 @@ class AnswerTests(TraktCase):
         self.assertEqual(self.get(), NEW)
 
     def test_the_next_trouble_is_told_at_once(self):
-        """Saving new tokens ends the old alert, so its three quiet days end too."""
+        """A new sign-in ends the old alert, so its three quiet days end too."""
         self.store(days=2)
         self.trakt.replies[TOKEN] = [INVALID_GRANT]
         self.get()
-        trakt_client.save_tokens(self.conn, {**FROM_PAGE, "expires_in": 2 * 86400})
+        trakt_client.save_sign_in(self.conn, {**FROM_PAGE, "expires_in": 2 * 86400})
         self.assertIsNone(db.get_state(self.conn, "alert:trakt-auth"))
         self.get()
         self.assertEqual(len([m for _, m in self.sent if "Reconnect" in m]), 2)
@@ -920,6 +965,22 @@ class DatabaseTests(TraktCase):
         self.assertEqual(self.renewals, 1)
         self.assertEqual([s for s, _ in self.sent], ["Token persistence failure"])
         self.assertTrue(0 < sum(self.clock.sleeps) <= 30, self.clock.sleeps)
+        self.clock.advance(hours=24)
+        self.get(self.open())
+        self.assertEqual(self.renewals, 1, "the spent token was sent again")
+        self.assertEqual(len(self.sent), 1)
+
+    @unittest.skipIf(os.geteuid() == 0, "root can open every file")
+    def test_a_lock_file_of_somebody_else(self):
+        self.store(days=2)
+        lock = os.path.join(self.dir, ".lock-trakt-renew")
+        with open(lock, "w"):
+            os.chmod(lock, 0)
+        self.assertEqual(self.get(), OLD)
+        self.assertEqual(self.renewals, 0)
+        self.assertIn(".lock-trakt-renew", self.sent[0][1])
+        trakt_auth.save_tokens(FROM_PAGE)  # the approved code can't be used again
+        self.assertEqual(self.row(), (PAGE, PAGE_REFRESH))
 
 
 # ---------------------------------------------------------------- real processes
@@ -1035,6 +1096,34 @@ class ProcessTests(TraktCase):
         self.assertEqual(self.row(), (NEW, NEW_REFRESH), err)
         self.assertEqual(child.returncode, -signal.SIGTERM, "the stop was swallowed")
         self.assertNotIn("still here", out)
+
+    def test_the_scheduler_waits_for_a_renewal(self):
+        """It is process 1 of the container: when it ends, the kernel kills the
+        renewing process, whatever signals that one holds back."""
+        self.store(days=2)
+        server = SmallTrakt(self)
+        child = self.start(server)
+        self.begin(child)
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        env = {**os.environ, "WEBHOOK_PORT": str(port), "WEBUI_PASSWORD": "", "TRAKT_DISCOVERY_ENABLED": "false",
+               "FAVORITES_ENABLED": "false", "RUN_CATCHUP_ON_START": "false", "DATA_DIR": self.dir,
+               **{f"{name}_URL": "" for name in ("SONARR", "RADARR", "JELLYFIN", "SABNZBD", "SEERR")}}
+        scheduler = subprocess.Popen([sys.executable, "scheduler.py"], cwd=ROOT, env=env, text=True,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.addCleanup(lambda: (scheduler.kill(), scheduler.communicate()) if scheduler.returncode is None else None)
+        for line in scheduler.stdout:
+            if "Playback check loop started" in line:
+                break
+        self.go(child)
+        self.assertTrue(server.arrived.wait(10))
+        scheduler.send_signal(signal.SIGTERM)
+        with self.assertRaises(subprocess.TimeoutExpired, msg="the scheduler ended during the renewal"):
+            scheduler.wait(1.5)
+        server.go.set()
+        self.assertEqual(scheduler.wait(10), 0)
+        self.assertEqual(self.row(), (NEW, NEW_REFRESH))
 
 
 # ---------------------------------------------------------------- discovery and its commands
@@ -1169,6 +1258,7 @@ class PageTests(TraktCase):
         call = self.trakt.calls[0]
         self.assertEqual(call.headers["User-Agent"], f"cascade-media/{VERSION}")
         self.assertEqual(call.headers["Authorization"], f"Bearer {OLD}")
+        self.assertFalse(trakt_auth.status()["needs_reconnect"])
         self.store(hours=-1)
         self.assertEqual(trakt_auth.status()["state"], "expired")
         self.assertEqual(self.trakt.posts(), [])
@@ -1183,6 +1273,14 @@ class PageTests(TraktCase):
                 self._forget()
                 self.trakt.replies["/users/settings"] = [reply]
                 self.assertEqual(trakt_auth.status()["state"], state)
+
+    def test_a_used_up_sign_in_asks_for_a_reconnect(self):
+        self.store(days=2)
+        self.trakt.replies[TOKEN] = [INVALID_GRANT]
+        self.get()
+        self.assertTrue(trakt_auth.status()["needs_reconnect"])
+        trakt_auth.save_tokens(FROM_PAGE)
+        self.assertFalse(trakt_auth.status()["needs_reconnect"])
 
     def test_what_start_says(self):
         self.trakt.replies[DEVICE_CODE] = [FIREWALL]

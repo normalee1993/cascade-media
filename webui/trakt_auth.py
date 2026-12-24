@@ -53,6 +53,18 @@ def load_tokens():
         return None
 
 
+def _used_up(tokens):
+    """True if Trakt has said that this sign-in can't be renewed any more."""
+    try:
+        conn = _connect()
+        try:
+            return trakt_client.is_dead(conn, tokens)
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return False
+
+
 def save_tokens(token_data):
     conn = db.connect()
     try:
@@ -87,7 +99,7 @@ def status():
     """What the Trakt panel shows. `state` is one of:
     unconfigured | disconnected | expired | rejected | connected."""
     out = {"configured": bool(trakt_client.client_id()), "state": "disconnected",
-           "expires_at": None, "days_left": None, "pending": None, "result": None}
+           "expires_at": None, "days_left": None, "needs_reconnect": False, "pending": None, "result": None}
 
     with _lock:
         pending = _flow["pending"]
@@ -111,6 +123,7 @@ def status():
         out["state"] = "expired"
         return out
     out["days_left"] = remaining.days
+    out["needs_reconnect"] = _used_up(tokens)
     out["state"] = "rejected" if _verify(tokens["access_token"]) is False else "connected"
     return out
 

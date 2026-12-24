@@ -13,7 +13,7 @@
   <WebUI>http://[IP]:[PORT:9292]/</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/normalee1993/cascade-media/main/templates/cascade-media.xml</TemplateURL>
   <Icon>https://cdn.jsdelivr.net/gh/normalee1993/cascade-media@main/logo.png</Icon>
-  <ExtraParams>--read-only --tmpfs /tmp:size=16m --cap-drop=ALL --security-opt=no-new-privileges:true</ExtraParams>
+  <ExtraParams>--stop-timeout=30 --read-only --tmpfs /tmp:size=16m --cap-drop=ALL --security-opt=no-new-privileges:true</ExtraParams>
   <PostArgs/>
   <CPUset/>
   <DateInstalled/>

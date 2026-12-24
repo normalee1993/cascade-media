@@ -314,7 +314,7 @@ class TraktAuthTest(_Isolated):
 
         def post(url, json=None, timeout=None, headers=None, allow_redirects=True):
             if url.endswith("/oauth/device/code"):
-                self.assertEqual(json, {"client_id": "cid", "client_secret": "csecret"})
+                self.assertEqual(json, {"client_id": "cid"})  # asking for a code needs no secret
                 return code
             self.assertEqual(json, {"code": "dev", "client_id": "cid", "client_secret": "csecret"})
             return answers.pop(0)

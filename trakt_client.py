@@ -46,8 +46,14 @@ RENEW_BEFORE = timedelta(days=3)
 LOCK = "trakt-renew"
 STATE = "trakt:auth"     # app_state: how the last renewal of the stored token went
 ALERT = "trakt-auth"
+ENDED = "trakt-auth-ended"  # its own key: a milder alert of the last days must not keep this one quiet
 HOUR = 3600
-WAIT = {"offline": HOUR, "refused": HOUR, "slow_down": HOUR // 4, "rejected": 24 * HOUR, "unknown": 6 * HOUR}
+# "rejected" is less than a day, so that the next nightly search is not a few
+# seconds too early.
+WAIT = {"offline": HOUR, "refused": HOUR, "slow_down": HOUR // 4, "rejected": 20 * HOUR, "unknown": 6 * HOUR}
+# Connect, then wait for the answer. With the save it must fit into the 25 s
+# that scheduler.main() waits for a renewal when the container is stopped.
+RENEW_TIMEOUT = (5, 15)
 
 # Must stay identical to the table trakt_discovery.init_db() creates. Created
 # here too so a brand-new install can connect before discovery has ever run.
@@ -82,11 +88,11 @@ def headers(token=None):
 
 
 def auth_post(path, body, timeout=30):
-    """POST to the sign-in address. The secret is sent only if there is one:
-    newer Trakt apps have none. Redirects are not followed, because the body
+    """POST to the sign-in address. The secret is sent only if there is one
+    (newer Trakt apps have none) and never to ask for a code, which needs none. Redirects are not followed, because the body
     holds the secret and the renewal token."""
     data = {"client_id": client_id(), **body}
-    if _client_secret():
+    if _client_secret() and path != "/oauth/device/code":
         data["client_secret"] = _client_secret()
     return requests.post(f"{AUTH_URL}{path}", json=data, headers=headers(), timeout=timeout, allow_redirects=False)
 
@@ -129,9 +135,12 @@ def _explain_error(e):
     """(kind, text) for a request without an answer. Only what certainly failed
     before anything was sent counts as offline."""
     reason = getattr(e.args[0], "reason", None) if e.args else None
-    before_sending = isinstance(e, (requests.exceptions.ConnectTimeout, requests.exceptions.SSLError,
-                                    requests.exceptions.ProxyError)) \
-        or isinstance(reason, requests.packages.urllib3.exceptions.NewConnectionError)
+    if isinstance(e, requests.exceptions.SSLError):  # encryption can also break after sending
+        why = str(e).lower().replace("_", " ")
+        before_sending = "certificate verify failed" in why or "wrong version number" in why
+    else:
+        before_sending = isinstance(e, (requests.exceptions.ConnectTimeout, requests.exceptions.ProxyError)) \
+            or isinstance(reason, requests.packages.urllib3.exceptions.NewConnectionError)
     if before_sending:
         return "offline", f"no connection to Trakt ({type(e).__name__})"
     return "unknown", f"the connection broke before Trakt's answer arrived ({type(e).__name__})"
@@ -152,13 +161,14 @@ def load_tokens(conn):
 
 
 def save_tokens(conn, token_data):
-    """Store new tokens; every trouble with the old ones is over then. Raises if
-    they could not be stored, else returns when they end. For the tokens of a new
-    sign-in use save_sign_in()."""
+    """Store new tokens. Raises if they could not be stored, else returns when
+    they end. For the tokens of a new sign-in use save_sign_in()."""
     now = datetime.now(timezone.utc)
-    # Optional in OAuth. Without it the next night renews again.
-    seconds = int(token_data.get("expires_in") or 24 * HOUR)
-    expires_at = (now + timedelta(seconds=seconds)).isoformat()
+    try:
+        expires_at = (now + timedelta(seconds=int(token_data.get("expires_in") or 24 * HOUR))).isoformat()
+    except (TypeError, ValueError, OverflowError):
+        # Good tokens must not be lost over an odd number: the next night renews again.
+        expires_at = (now + timedelta(hours=24)).isoformat()
     row = (token_data["access_token"], token_data["refresh_token"], expires_at, now.isoformat())
     with conn:
         conn.execute(TOKENS_TABLE)
@@ -168,18 +178,34 @@ def save_tokens(conn, token_data):
     # that stays behind belongs to the old token and is ignored.
     try:
         db.del_state(conn, STATE)
-        alerts.resolve(conn, ALERT, "Trakt is connected again", "The Trakt sign-in of Cascade Media works again.")
     except Exception as e:
-        log.warning(f"Could not clear the notes about the old Trakt sign-in: {type(e).__name__}")
+        log.warning(f"Could not clear the note about the old Trakt sign-in: {type(e).__name__}")
     return expires_at
+
+
+def _all_well(conn):
+    """Every trouble with the old sign-in is over: say so once, if one was told.
+    Sends mail, so never call it while a lock or a signal is held."""
+    try:
+        ended = alerts.resolve(conn, ENDED)
+        text = "Trakt is connected again", "The Trakt sign-in of Cascade Media works again."
+        if not alerts.resolve(conn, ALERT, *text) and ended:
+            alerts.deliver(*text)
+    except Exception as e:
+        log.warning(f"Could not clear the alerts about the old Trakt sign-in: {type(e).__name__}")
 
 
 def save_sign_in(conn, token_data):
     """Store the tokens of a new sign-in. Waits for a running renewal, which
     would overwrite them otherwise. Stores them even if that takes longer than
     any renewal should: the code the user approved can't be used again."""
-    with db.lock(LOCK, wait=70):
+    try:
+        with db.lock(LOCK, wait=70):
+            save_tokens(conn, token_data)
+    except OSError as e:  # the lock file belongs to somebody else
+        log.warning(f"Saving the Trakt sign-in without its lock: {type(e).__name__}: {e.filename}")
         save_tokens(conn, token_data)
+    _all_well(conn)
 
 
 def time_left(tokens):
@@ -234,6 +260,11 @@ def _state(conn, tokens):
     return state if isinstance(state, dict) and state.get("token") == _fingerprint(tokens) else {}
 
 
+def is_dead(conn, tokens):
+    """True if Trakt will not renew this sign-in any more. Only reads."""
+    return bool(_state(conn, tokens).get("dead"))
+
+
 def _note(conn, tokens, kind, text="", wait=None):
     """Remember how the renewal went. The token itself is never written here."""
     until = None if kind == "dead" else db.iso(
@@ -276,13 +307,17 @@ def _renew_once(conn, tokens):
     wait = None
     with _signals_held():
         try:
-            resp = auth_post("/oauth/token", body)
+            resp = auth_post("/oauth/token", body, timeout=RENEW_TIMEOUT)
         except Exception as e:  # an unexpected one must not skip the note either
             kind, text = _explain_error(e)
         else:
             data = json_body(resp) if 200 <= resp.status_code < 300 else None
             if data and data.get("access_token") and data.get("refresh_token"):
-                return _save_renewed(conn, data)
+                kind, text = _save_renewed(conn, data)
+                if kind == "unsaved":  # the old token is spent all the same: don't send it again
+                    with contextlib.suppress(sqlite3.Error):
+                        _note(conn, tokens, "dead", "the renewed sign-in could not be saved")
+                return kind, text
             kind, text = explain(resp)
             text = _hide(text, tokens["refresh_token"], tokens["access_token"], _client_secret())
             if kind == "slow_down":
@@ -334,7 +369,7 @@ def _alert(conn, tokens, kind, text, first=True):
     elif kind == "rejected":
         subject, message = "Trakt refuses to renew the sign-in", (
             f"Trakt's reason: {text}.\nCompare the client ID and the client secret on the settings page with your "
-            f"app at {APPS_PAGE}. It is tried again in 24 hours. {works} If this message comes again, {RECONNECT}")
+            f"app at {APPS_PAGE}. The next nightly search tries again. {works} If this message comes again, {RECONNECT}")
     else:
         return
     if first and kind in ("dead", "unsaved"):
@@ -373,13 +408,15 @@ def renew(conn, force=False):
                 return tokens["access_token"]
             kind, text = _renew_once(conn, tokens)
     except OSError as e:  # the lock file; everything inside handles its own
-        kind, text = "no_database", f"{type(e).__name__}: {e.strerror}"
+        kind, text = "no_database", f"{e.strerror}: {e.filename}"
 
     # From here on no lock is held and no signal: a slow mail server blocks nobody.
     if kind == "renewed":
+        _all_well(conn)
         return (load_tokens(conn) or tokens)["access_token"]
     log.error(f"The Trakt sign-in was not renewed: {text}")
-    _alert(conn, tokens, kind, text)
+    if time_left(tokens) > timedelta(0) or kind in ("dead", "unsaved"):  # else get_token() tells
+        _alert(conn, tokens, kind, text)
     return tokens["access_token"]
 
 
@@ -396,9 +433,11 @@ def get_token(conn):
     token, tokens = renew(conn), load_tokens(conn)
     if tokens and time_left(tokens) > timedelta(0):
         return token
-    reason = _state(conn, tokens).get("reason") if tokens else None
+    state = _state(conn, tokens) if tokens else {}
+    reason = state.get("reason")
     log.error("The Trakt sign-in has ended")
-    alerts.notify(conn, ALERT, "The Trakt sign-in has ended",
+    # Whoever was already asked to connect again needs no second message.
+    alerts.notify(conn, ALERT if state.get("dead") else ENDED, "The Trakt sign-in has ended",
                   "It could not be renewed, so no new titles are requested." +
                   (f" Reason: {reason}." if reason else "") + f"\nTo connect again, {RECONNECT}")
     return None

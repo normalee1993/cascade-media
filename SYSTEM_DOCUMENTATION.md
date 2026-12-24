@@ -359,7 +359,7 @@ OAuth device code, all of it in `trakt_client.py` (v1.13.3). Sign-in calls go to
 
 `renew()` is the only place that spends a renewal token, because each one works **once**:
 - It starts with 3 days or less left, one process at a time (lock file `.lock-trakt-renew` in the data folder), and only after a test write to the database.
-- It sends once. A stop of the container between Trakt's answer and the save is held back until the new tokens are stored.
+- It sends once. A stop of the container waits until the new tokens are stored: the renewing process holds the signal back, and the scheduler waits up to 25 seconds for the lock before it ends. This needs the 30 seconds that `stop_grace_period` (compose) or `--stop-timeout=30` (Unraid template) gives; Docker's own default is 10. The renewal call itself takes 20 seconds at most.
 - How it went is noted in `app_state` under `trakt:auth`, tied to that token by a short hash. The old access token stays in use until it ends.
 
 | Answer | Next attempt | Alert |
@@ -368,10 +368,10 @@ OAuth device code, all of it in `trakt_client.py` (v1.13.3). Sign-in calls go to
 | Refused by a firewall, redirect, wrong address | 1 hour | yes |
 | Too many requests (429) | as Trakt says, at most 1 hour | only when the sign-in has ended |
 | `invalid_grant`: the token is used up | none until a new sign-in | yes, asks to press **Reconnect** |
-| Other refusal, for example a wrong client ID | 24 hours | yes, with Trakt's reason |
+| Other refusal, for example a wrong client ID | 20 hours (the next nightly run) | yes, with Trakt's reason |
 | No clear answer (timeout, server error) | 6 hours | only when the sign-in has ended |
 
-The next attempt happens in the first discovery run after that time. The same trouble is told once and repeated after 72 hours. `validate`, `status` and **Test connections** never renew. `DRY_RUN` does not stop a renewal, otherwise the sign-in would run out. A renewal that worked logs `Trakt sign-in renewed through auth.trakt.tv, valid until <date>`.
+The next attempt happens in the first discovery run after that time. The same trouble is told once and repeated after 72 hours; when the sign-in really ends, that is told at once (`trakt-auth-ended`). `validate`, `status` and **Test connections** never renew. `DRY_RUN` does not stop a renewal, otherwise the sign-in would run out. A renewal that worked logs `Trakt sign-in renewed through auth.trakt.tv, valid until <date>`.
 
 ### Watched-history safety net
 Trakt sends the watched list in pages; all pages are read. If any page fails, the history of that type counts as unknown and nothing of that type is requested in this run: better no new title than one you have already seen.

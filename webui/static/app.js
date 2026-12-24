@@ -245,7 +245,7 @@ function traktNeedsAttention() {
   if (!state.trakt || !state.config) return false;
   const enabled = allFields().find((f) => f.key === "TRAKT_DISCOVERY_ENABLED");
   const on = enabled && (enabled.value || enabled.default).toLowerCase() === "true";
-  return on && TRAKT_BAD.includes(state.trakt.state) && !state.trakt.pending;
+  return on && (TRAKT_BAD.includes(state.trakt.state) || state.trakt.needs_reconnect) && !state.trakt.pending;
 }
 
 function paintTrakt() {
@@ -272,10 +272,12 @@ function paintTrakt() {
     parts.push(head(pill("", "Not set up")),
       h("p", {}, "Create an app at developer.trakt.tv/apps (use urn:ietf:wg:oauth:2.0:oob as the redirect URI), then enter its client ID below and save. The client secret is needed only if your app has one. A Connect button appears here once the client ID is saved."));
   } else if (t.state === "connected") {
-    const days = t.days_left;
-    parts.push(head(pill("ok", "Connected")),
-      h("p", {}, "The sign-in renews itself automatically. The current token is good for " +
-        (days >= 1 ? `${days} more day${days === 1 ? "" : "s"}` : "less than a day") + "."),
+    const days = t.days_left, left = days >= 1 ? `${days} more day${days === 1 ? "" : "s"}` : "less than a day";
+    if (t.needs_reconnect) parts.push(head(pill("bad", "Reconnect needed")),
+      h("p", {}, `Trakt no longer renews this sign-in. It still works for ${left}; press Reconnect before then.`),
+      h("div", { class: "trakt-actions" }, connectBtn("Reconnect Trakt", true)));
+    else parts.push(head(pill("ok", "Connected")),
+      h("p", {}, `The sign-in renews itself automatically. The current token is good for ${left}.`),
       h("div", { class: "trakt-actions" }, connectBtn("Reconnect", false)));
   } else {
     const text = {
