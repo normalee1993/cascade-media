@@ -772,7 +772,7 @@ def check_db_writable(conn):
             "Monitoring/unlock/boost state cannot be persisted; skipping run.\n"
             "Fix on the Unraid host:\n"
             "  chown 99:users /mnt/user/appdata/media-automation/data/media_automation.db\n"
-            "  chmod 664 /mnt/user/appdata/media-automation/data/media_automation.db"
+            "  chmod 660 /mnt/user/appdata/media-automation/data/media_automation.db"
         )
         return False
 

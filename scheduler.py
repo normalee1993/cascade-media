@@ -157,6 +157,9 @@ def _run_tracked(cmd, timeout):
     tracked in _live_children, so a SIGTERM/SIGINT received while we're blocked in
     .wait() forwards a terminate() to the child for a clean stop.
     """
+    if "--dry-run" in sys.argv[1:] and "--dry-run" not in cmd:
+        # A child applies the page's settings itself, so a saved DRY_RUN=false would win there.
+        cmd = [*cmd, "--dry-run"]
     proc = subprocess.Popen(cmd)
     with _children_lock:
         _live_children.add(proc)
