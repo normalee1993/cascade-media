@@ -26,9 +26,11 @@ Usage: python keep.py status | preview | old-stars | confirm | undo
 
 import logging
 import os
+import re
 import sqlite3
 import sys
 import time
+import types
 from datetime import datetime, timedelta, timezone
 
 import alerts
@@ -71,6 +73,7 @@ CONFIRMED_KEY = "keep:confirmed"       # {"at": time, "titles": [...], "films": 
 HEARTS_KEY = "keep:hearts-held"        # [[kind, id, "heart", account]]
 PROFILES_KEY = "keep:profiles-held"    # {"why": ..., "films": [[tmdb id, title, "to" | "from"]]}
 PREVIEW_KEY = "keep:preview"
+TAG_KEY = "keep:tag"                   # the name of the tag that the kept titles carry
 WANTED_KEY = "keep:rules-wanted"       # {"movie": time, "show": time}
 RAN_KEY = "keep:rules-ran"
 HEARTS_JOB_KEY = "keep:hearts-job"     # what the hearts job had done when we last looked
@@ -134,6 +137,16 @@ def mode():
     FAVORITES_DRY_RUN is set, because the same titles are changed."""
     chosen = settings.value("KEEP_MODE")
     return "dry-run" if chosen == "on" and favorites.is_dry_run() else chosen
+
+
+def _setting_problem():
+    """Why KEEP_MODE or KEEP_STAR_THRESHOLD can't be read, or None. Their default is
+    "off", and that would release every title a star keeps."""
+    for key in ("KEEP_MODE", "KEEP_STAR_THRESHOLD"):
+        problem = settings.problem(key)
+        if problem:
+            return f"{key} can't be read ({problem})"
+    return None
 
 
 def _threshold():
@@ -226,6 +239,9 @@ class _Pass:
         self.rows = {}          # (kind, id) -> row of keep_titles
         self.handled = {}       # (kind, id) -> Radarr/Sonarr id in favorite_items
         self.handled_at = {}    # (kind, id) -> when, as datetime
+        self.retagged = set()   # (kind, id) whose ledger row says 'tagged'
+        self.found = set()      # (kind, id) that had the tag before their heart was handled
+        self.renamed = False    # FAVORITES_TAG has a new name and not every kept title carries it yet
         self.accounts = {}      # stored form of a user id -> the form in the settings
         self.hearts = {}        # account -> what _read_account() found, None = unreadable
         self.library = {}       # kind -> {id: title}, None = unreadable
@@ -246,6 +262,13 @@ class _Pass:
     def hearts_complete(self):
         return all(read is not None for read in self.hearts.values())
 
+    def nameless(self, kind, title):
+        """True if somebody's heart may be on this title and we could not tell: Jellyfin
+        has no number for a hearted title of that name, or for the show of an episode."""
+        reads = [read for read in self.hearts.values() if read is not None]
+        return (kind == "show" and any(not read["sure"] for read in reads)) or any(
+            (kind, _plain(title["title"])) in read["nameless"] for read in reads)
+
     def stopping(self):
         return self.stop_event is not None and self.stop_event.is_set()
 
@@ -263,9 +286,12 @@ def _load(p):
     p.rows = {(row[0], int(row[1])): dict(zip(_ROW, row))
               for row in p.conn.execute(f"SELECT {', '.join(_ROW)} FROM keep_titles")}
     kinds = {old: kind for kind, old in OLD_KIND.items()}
-    for old, ext, arr_id, at in favorites._query(
-            p.conn, "SELECT media_type, ext_id, arr_id, processed_at FROM favorite_items"):
+    p.found = {(kinds[old], int(ext)) for old, ext in favorites.found_tags(p.conn) if old in kinds}
+    for old, ext, arr_id, at, action in favorites._query(
+            p.conn, "SELECT media_type, ext_id, arr_id, processed_at, action FROM favorite_items"):
         if old in kinds:
+            if action == "tagged":
+                p.retagged.add((kinds[old], int(ext)))
             p.handled[(kinds[old], int(ext))] = arr_id
             p.handled_at[(kinds[old], int(ext))] = _moment(at)
     p.stars = trakt_ratings.hand_stars(p.conn)
@@ -315,10 +341,17 @@ def _key_of(item):
     return (kind, ext) if ext else None
 
 
+def _plain(title):
+    """A title without case, punctuation and year, to compare names of two services."""
+    return re.sub(r"[\W_]+", "", re.sub(r"\s*\(\d{4}\)\s*$", "", str(title or "")).casefold())
+
+
 def _read_account(p, user_id):
     """The hearts of one account: {"on": {(kind, id): [item ids]}, "children":
-    {tvdb id: [hearted seasons and episodes]}, "sure": bool}, or None.
-    "sure" is False if a hearted episode belongs to a show we could not name: then
+    {tvdb id: [hearted seasons and episodes]}, "nameless": {(kind, plain title):
+    title}, "sure": bool}, or None.
+    "nameless": hearted titles for which Jellyfin has no TMDB or TVDB number.
+    "sure" is False if a hearted episode belongs to a show we could not find: then
     nobody can say which hearts are missing."""
     try:
         items = _whole_list(ma.jellyfin_get("/Items", params={
@@ -327,8 +360,14 @@ def _read_account(p, user_id):
             "EnableImages": "false"}, session=p.session))
         if items is None:
             raise ValueError("no complete list")
-        found = {"on": {}, "children": {}, "sure": True}
+        found = {"on": {}, "children": {}, "nameless": {}, "sure": True}
         parents = {}
+
+        def nameless(item):
+            kind = {"Movie": "movie", "Series": "show"}.get(item.get("Type"))
+            if kind:
+                found["nameless"][(kind, _plain(item.get("Name")))] = str(item.get("Name") or "?")
+
         for item in items:
             if item.get("Type") in ("Season", "Episode"):
                 if item.get("SeriesId"):
@@ -337,6 +376,8 @@ def _read_account(p, user_id):
                     found["sure"] = False
             elif _key_of(item):
                 found["on"].setdefault(_key_of(item), []).append(item["Id"])
+            else:
+                nameless(item)
         if parents:
             shows = _whole_list(ma.jellyfin_get("/Items", params={
                 "userId": user_id, "Ids": ",".join(sorted(parents)), "Fields": "ProviderIds",
@@ -348,7 +389,15 @@ def _read_account(p, user_id):
                 if children and key:
                     found["on"].setdefault(key, []).extend(children)
                     found["children"].setdefault(key[1], []).extend(children)
+                elif children:
+                    nameless(show)
             found["sure"] = found["sure"] and not parents
+        if found["nameless"] or not found["sure"]:
+            names = ", ".join(safe_log(name) for name in sorted(found["nameless"].values())) or "an episode without a show"
+            favorites._warn_every(("keep-nameless", user_id),
+                                  f"Keep: a heart of user {safe_log(user_id)} is on something Jellyfin has no TMDB or "
+                                  f"TVDB number for ({names}). It can't protect the title in Radarr or Sonarr; "
+                                  f"titles it may belong to do not leave early.", every=24 * 3600)
         return found
     except Exception as e:
         if favorites._out_of_time(e):
@@ -435,7 +484,7 @@ def _look_at_missing(p, key):
     asked = _state["looked"].get(key)
     if (signal["state"] in ("missing", "removing") or key in _state["held"]) and not p.force and \
             asked is not None and time.monotonic() - asked < LOOK_AGAIN_SECONDS:
-        if key in _state["held"]:
+        if key in _state["held"] and signal["state"] == "on" and signal["gone_since"]:
             p.held_hearts.add(key)
         return signal != before
     # An account that is no longer in the settings is not asked; the brake holds its hearts.
@@ -460,8 +509,15 @@ def _end_hearts(p):
     that it looks like a fault. Returns the changed signals."""
     going = {key: _moment(s["gone_since"]) for key, s in p.signals.items()
              if key[2] == "heart" and s["gone_since"] and s["state"] in ("on", "gone")}
-    changed, held = set(), set()
-    for key in sorted(p.held_hearts):
+    changed = set()
+    # What was held stays held until the heart is back or somebody says yes, also when
+    # the others came back in the meantime.
+    held = {key for key in _state["held"] | {tuple(key) for key in db.get_state(p.conn, HEARTS_KEY) or []}
+            if (p.signals.get(key) or {}).get("state") in ("on", "missing")
+            and key[:2] not in (p.hearts.get(key[3]) or {"on": {}})["on"]}
+    for key in sorted(p.held_hearts - held):
+        if key not in going:
+            continue
         together = sum(1 for moment in going.values() if abs(moment - going[key]) <= GONE_TOGETHER)
         left = any(s["state"] == "on" and not s["gone_since"] for other, s in p.signals.items()
                    if other[2] == "heart" and other[3] == key[3])
@@ -496,8 +552,13 @@ def _update_hearts(p):
                 p.signals[key] = {"state": "on", "since": _first_seen(p, key, db.iso(min(old, p.now)) if old else None),
                                   "gone_since": None, "seen_at": p.stamp}
                 changed.add(key)
-            elif signal["state"] == "missing" or (signal["state"] == "on" and signal["gone_since"]) or (
-                    signal["state"] == "removing" and p.owner_ok and account != p.owner):  # another star-giver now
+            elif signal["state"] == "on" and signal["gone_since"]:
+                # The title was there without it, so somebody took it off and gave it again.
+                signal.update(since=_first_seen(p, key), gone_since=None, seen_at=p.stamp)
+                changed.add(key)
+            elif signal["state"] == "missing" or (signal["state"] == "removing" and (
+                    (p.owner_ok and account != p.owner)  # another star-giver now
+                    or (kind, ext) not in p.stars or p.threshold is None)):  # the low star is gone
                 signal.update(state="on", gone_since=None, seen_at=p.stamp)
                 changed.add(key)
             elif _elapsed(p, signal["seen_at"], timedelta(hours=1)):
@@ -617,7 +678,9 @@ def _is_ours(p, key, title):
     row = p.rows.get(key) or {}
     if row.get("tag_owner") == "released":
         return False
-    return p.handled.get(key) == title["id"] or (row.get("tag_owner") == "container" and row["arr_id"] == title["id"])
+    if row.get("tag_owner") == "container" and row["arr_id"] == title["id"]:
+        return True
+    return p.handled.get(key) == title["id"] and key not in p.found
 
 
 def _update_tags(p):
@@ -634,12 +697,13 @@ def _update_tags(p):
             if favorites.FAVORITES_TAG in title["tags"]:
                 # Under a heart that is not in favorite_items yet the hearts job may have written the
                 # tag a moment ago, without getting as far as its row. The heart keeps the title anyway.
-                ours = _is_ours(p, (kind, ext), title) or ((kind, ext) in hearted and (kind, ext) not in p.handled)
+                ours = _is_ours(p, (kind, ext), title) or (
+                    favorites.FAVORITES_ENABLED and (kind, ext) in hearted and (kind, ext) not in p.handled)
                 if state not in ("on", "removing") and not ours:
                     p.signals[key] = {"state": "on", "since": _first_seen(p, key), "gone_since": None,
                                       "seen_at": p.stamp}
                     changed.add(key)
-            elif state in ("on", "removing"):
+            elif state in ("on", "removing") and not (p.renamed and state == "on"):
                 signal.update(state="gone" if state == "on" else "off", seen_at=p.stamp)
                 changed.add(key)
     _save_signals(p, changed)
@@ -722,8 +786,10 @@ def _judge(p, key):
     tag_since = tag["since"] if tag and tag["state"] == "on" else None
     star = _star_for(p, key, title)
     what, reason, _ = verdict(hearts, tag_since, star, p.threshold, p.owner)
-    if what != "keep" and not p.hearts_complete:
-        return None  # the heart that keeps it may be in the list we could not read
+    if what != "keep" and (not p.hearts_complete or p.nameless(kind, title)):
+        return None  # the heart that keeps it may be one we could not read or name
+    if not p.owner_ok and reason == "heart-other" and row and row["held"] == HELD_LEAVING:
+        return None  # that may be the star-giver's own heart: no reason to end the hold
     if what == "let_go":
         what = _how_to_let_go(p, title) if p.owner_ok else None
         if what is None:
@@ -742,10 +808,12 @@ def _judge(p, key):
         newest = _newest(p, [*hearts.values(), tag_since, star and star[1]])
         item["newest"] = db.iso(newest)
         released = bool(row) and row["tag_owner"] == "released"
-        if not fav_on and (applied or (row is None and handled)):
+        if p.renamed and not fav_on and not released:
+            applied = False  # nobody took it off: the tag has a new name
+        elif not fav_on and (applied or (row is None and handled)):
             # The tag was there and somebody took it off in Radarr or Sonarr. Only a
             # heart or star that came after everything we had acted on writes it again.
-            acted = _moment(row["decided_at"] if released else row["kept_since"]) if row else p.handled_at.get(key)
+            acted = _moment(row["kept_since"]) if row else p.handled_at.get(key)
             if acted is None or newest <= acted:
                 return None if released else dict(item, released=True, again=False, reason="released", work=False)
             applied = item["again"] = False
@@ -755,7 +823,7 @@ def _judge(p, key):
             known = row["reason"] == reason and row["kept_since"] == item["newest"]
             return None if known else dict(item, work=False)
         if not applied:
-            unfinished = kind == "movie" and ext in p.moving and not handled
+            unfinished = kind == "movie" and ext in p.moving and (not handled or key in p.retagged)
             item["upgrade"] = unfinished or (kind == "movie" and not handled and (
                 p.refs_unread or (p.refs["from"] is not None and title["profile"] == p.refs["from"])))
             item["process"] = item["upgrade"] or not fav_on
@@ -763,7 +831,10 @@ def _judge(p, key):
         return item
 
     if applied:
-        return None  # done; what somebody changes by hand afterwards stays as it is
+        given, decided = _moment(star[1]) if star else None, _moment(row["decided_at"])
+        if what == "none" or not given or not decided or given <= decided:
+            return None  # done; what somebody changes by hand afterwards stays as it is
+        item["again"] = False  # a new low star, for example after `undo`
     own = p.signals.get((kind, ext, "heart", p.owner)) if p.owner else None
     own_on = bool(own) and own["state"] in ("on", "missing", "removing")
     drop = fav_on and (ours or what != "none")
@@ -790,9 +861,10 @@ def _admit(p, items):
     day_ago = p.now - timedelta(hours=24)
     after = max(day_ago, _moment(p.confirmed.get("at")) or day_ago)
     keys = {item["key"] for item in new}
-    recent = sum(1 for key, row in p.rows.items() if key not in keys
-                 and (row["verdict"] == "leave_early" or (row["verdict"] != "keep" and row["kept_since"]))
-                 and after < (_moment(row["decided_at"]) or p.now) <= p.now + timedelta(hours=1))
+    recent = sum(1 for key, row in p.rows.items() if key not in keys and key not in confirmed and (
+        row["held"] == HELD_LEAVING or (  # these wait for the same yes, however old they are
+            (row["verdict"] == "leave_early" or (row["verdict"] != "keep" and row["kept_since"]))
+            and after < (_moment(row["decided_at"]) or p.now) <= p.now + timedelta(hours=1))))
     if new and recent + len(new) > LEAVING_LIMIT:
         for item in new:
             item["held"] = HELD_LEAVING
@@ -1190,6 +1262,15 @@ def check(conn, session=None, stop_event=None, force=False):
     """One pass. Returns a summary {"kept", "leaving", "released", "hearts_off",
     "moved", "held", "failed": lists of titles, "dry_run": bool}, or None when
     switched off or not due yet."""
+    problem = _setting_problem()
+    if problem:
+        favorites._warn_every("keep-setting", f"Keep: {problem}; until it is corrected nothing changes",
+                              level=logging.ERROR)
+        alerts.notify(conn, "keep-setting", "A setting for stars and hearts can't be read",
+                      f"{problem}. Until you correct it in .env or on the settings page, stars and removed hearts "
+                      f"change nothing. New hearts still protect their titles.")
+        return None
+    alerts.resolve(conn, "keep-setting")
     chosen = mode()
     trakt_ratings.note_mode(conn, chosen)
     if chosen == "off":
@@ -1244,6 +1325,7 @@ def _run_pass(p):
     elif problem:
         favorites._warn_every("keep-profiles", f"Keep: {problem}; films only get their tag", level=logging.ERROR)
 
+    p.renamed = db.get_state(p.conn, TAG_KEY) not in (None, favorites.FAVORITES_TAG)
     _load_library(p, fresh=p.force)
     _update_tags(p)
     items = _decide(p)
@@ -1264,6 +1346,7 @@ def _run_pass(p):
         if db.get_state(p.conn, PREVIEW_KEY) is not None:
             db.del_state(p.conn, PREVIEW_KEY)
         _apply(p, items)
+        _finish_rename(p, items)
         _report_brakes(p)
         if maintainerr.configured():
             _run_rules(p)
@@ -1288,6 +1371,17 @@ def _run_pass(p):
                 p.summary["held"].append("film profiles")
     if p.dry:
         _write_preview(p, items, films)
+
+
+def _finish_rename(p, items):
+    """The new name of the tag counts once every kept title was seen with it."""
+    if p.renamed:
+        known = [kind for kind, (app, _, _) in APPS.items() if getattr(ma, f"{app.upper()}_URL")]
+        if any(p.library.get(kind) is None for kind in known) or any(
+                item["verdict"] == "keep" and item["work"] for item in items):
+            return
+        log.info(f"Keep: every kept title carries the tag '{favorites.FAVORITES_TAG}' now")
+    _set_state(p.conn, TAG_KEY, favorites.FAVORITES_TAG)
 
 
 def _held_names(p, items):
@@ -1365,6 +1459,8 @@ def place_films(conn, session=None, dry=False):
     dry = dry or favorites.is_dry_run()
     if _tag_problem():
         return None
+    if db.get_state(conn, TAG_KEY) not in (None, favorites.FAVORITES_TAG):
+        return None  # the tag has a new name: until all kept films carry it they would look unprotected
     try:
         refs, problem = favorites.resolve_profiles(session=session)
     except Exception as e:
@@ -1459,6 +1555,9 @@ def place_films(conn, session=None, dry=False):
 # ============================================================
 def validation_report(session=None):
     """[(level, label, detail)] like favorites.validation_report(); [] when off."""
+    problem = _setting_problem()
+    if problem:
+        return [("fail", "Keep mode", f"{problem}; until it is corrected nothing changes")]
     chosen, wanted = mode(), settings.value("KEEP_MODE")
     if chosen == "off":
         return []
@@ -1485,6 +1584,12 @@ def validation_report(session=None):
             except Exception:
                 out.append(("fail", "Keep hearts", f"{user_id} was not found in Jellyfin: "
                                                    f"nothing is released and nothing leaves early"))
+    for user_id in favorites.FAVORITES_JELLYFIN_USER_IDS:
+        read = _read_account(types.SimpleNamespace(session=session), user_id)
+        if read and (read["nameless"] or not read["sure"]):
+            names = ", ".join(sorted(read["nameless"].values())[:5]) or "an episode without a show"
+            out.append(("info", "Keep hearts", f"Jellyfin has no TMDB or TVDB number for a hearted title ({names}): "
+                                               f"identify it there, or its heart protects nothing"))
     try:
         ok, owner = people.owner(ma, session=session)
         if not ok:
@@ -1497,11 +1602,16 @@ def validation_report(session=None):
             out.append(("ok", "Keep star-giver", "found in Jellyfin"))
         if threshold and ma.SEERR_URL:
             numbers = people.seerr_numbers(ma, session=session)
+            own = numbers["people"].get(people.norm(owner)) if numbers and owner else None
             if numbers is None:
                 out.append(("fail", "Keep requests", "Seerr did not say who is who: nothing leaves early"))
             else:
-                out.append(("ok", "Keep requests",
-                            f"titles requested as Seerr user {numbers['container']} may leave early"))
+                out.append(("ok", "Keep requests", f"only titles requested by Seerr user {numbers['container']} "
+                                                   f"(the container){f' or {own} (the star-giver)' if own else ''} "
+                                                   f"may leave early"))
+                if owner and own is None:
+                    out.append(("info", "Keep requests", "the star-giver was not found in Seerr: titles they asked "
+                                                         "for do not leave early"))
     except Exception as e:
         out.append(("fail", "Keep accounts", f"{type(e).__name__}: {redact(e)}"))
     if not favorites.FAVORITES_ENABLED or settings.value("KEEP_MANAGE_PROFILES"):  # else favorites reports it
@@ -1612,13 +1722,15 @@ def _confirm(conn):
         print("Nothing is held back.")
         return 0
     old = db.get_state(conn, CONFIRMED_KEY) or {}
+    if (_moment(old.get("at")) or _now() - timedelta(days=2)) < _now() - timedelta(hours=24):
+        old = {}  # an old yes must not get a new date
     titles = {(kind, ext) for kind, ext, _ in held} | {key[:2] for key in hearts}
     note = {"at": db.iso(_now()), "titles": sorted(titles | {tuple(key) for key in old.get("titles", [])}),
             "films": sorted([ext, role] for ext, _, role in films) or old.get("films", [])}
     db.set_state(conn, CONFIRMED_KEY, note)
     with conn:
         conn.executemany("UPDATE keep_signals SET state = 'gone' WHERE media_type = ? AND ext_id = ? AND source = ? "
-                         "AND account = ? AND state = 'on' AND gone_since IS NOT NULL", hearts)
+                         "AND account = ? AND (state = 'missing' OR (state = 'on' AND gone_since IS NOT NULL))", hearts)
         conn.execute("UPDATE keep_titles SET held = NULL")
     db.del_state(conn, HEARTS_KEY)
     db.del_state(conn, PROFILES_KEY)

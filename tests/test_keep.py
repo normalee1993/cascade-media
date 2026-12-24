@@ -631,6 +631,9 @@ class KeepCase(unittest.TestCase):
     def assertLeaving(self, ext, msg=None):
         self.assertEqual(self.marks(ext), {"leave-early"}, msg)
 
+    def lists_read(self):
+        return sum(1 for call in self.home.calls if call.method == "GET" and re.search(r"/(movie|series)$", call.path))
+
     def command(self, *args):
         """`python keep.py ...`; everything it said."""
         out, before = io.StringIO(), len(self.lines)
@@ -1258,14 +1261,97 @@ class HeartTests(KeepCase):
         self.home.heart(ANNA, 1001)
         self.others(1002, 1003, 1004)
         self.switch_on()
-        since = self.signal(1001)["since"]
         for _ in range(3):  # three short gaps are not one long one
             self.home.unheart(ANNA, 1001)
             self.loop(6)
             self.home.heart(ANNA, 1001)
             self.loop(2)
             self.assertKept(1001)
-        self.assertEqual((self.signal(1001)["since"], self.home.searches(1001)), (since, 1))
+        self.assertEqual(self.home.searches(1001), 1)
+
+    def test_a_heart_given_again_within_minutes_is_the_newest_word(self):
+        """Off, a low star, on again, and Trakt tells us about the star last."""
+        self.others(1002, 1003, 1004)
+        self.home.film(1001, BOT)
+        self.home.heart(ANNA, 1001)
+        self.switch_on()
+        self.home.unheart(ANNA, 1001)
+        self.loop(2)
+        rated = self.now()
+        self.loop(2)
+        self.home.heart(ANNA, 1001)
+        self.loop(2)
+        self.star(1001, 2, at=rated)
+        self.loop(20)
+        self.assertKept(1001)
+        self.assertEqual(self.home.hearts(1001), ["Anna"])
+
+    def test_a_heart_given_again_after_the_tag_was_taken_off(self):
+        for ext in (1001, 1002, 1003):
+            self.home.film(ext, HIS)
+            self.home.heart(BEN, ext)
+        self.switch_on()
+        self.home.untag(1001, "favorites")
+        self.loop(20)
+        self.assertEqual(self.marks(1001), set())
+        self.home.unheart(BEN, 1001)
+        self.loop(3)
+        self.home.heart(BEN, 1001)
+        self.loop(20)
+        self.assertKept(1001)
+
+    def test_a_low_star_taken_back_before_the_heart_came_off(self):
+        self.others(1002, 1003)
+        self.home.film(1001, BOT)
+        self.home.heart(ANNA, 1001)
+        self.switch_on()
+        self.star(1001, 2)
+        with self.home.broken("DELETE", "/UserFavoriteItems/film-1001-0", DOWN):
+            self.loop(3, tolerate=True)
+            self.assertEqual(self.signal(1001)["state"], "removing")
+            self.take_star_back(1001)
+            self.loop(40, tolerate=True)
+        self.loop(20)
+        self.assertKept(1001)
+        self.assertEqual((self.home.hearts(1001), self.signal(1001)["state"]), (["Anna"], "on"))
+
+    def test_a_low_star_taken_back_while_the_film_was_away(self):
+        self.others(1002, 1003)
+        self.home.film(1001, BOT)
+        self.home.heart(ANNA, 1001)
+        self.switch_on()
+        self.home.vanish(1001)
+        self.loop(2)
+        self.star(1001, 2)
+        self.loop(5)
+        self.take_star_back(1001)
+        self.loop(5)
+        self.home.come_back(1001)
+        self.loop(20)
+        self.assertKept(1001)
+        self.assertEqual(self.home.hearts(1001), ["Anna"])
+
+    def test_a_heart_on_something_without_a_number(self):
+        """Nobody can tell which title it protects, so the title it may be on stays."""
+        for ext in (1001, 1002, 5001, 5002):
+            (self.home.film if ext < 5000 else self.home.show)(ext, BOT)
+        self.home.heart(BEN, 1001)
+        self.home.jellyfin.items["film-1001-0"]["ProviderIds"] = {"Imdb": "tt1"}
+        self.home.heart(BEN, 5001, "-s1e1")
+        self.home.jellyfin.items["show-5001"]["ProviderIds"] = {}
+        self.switch_on()
+        for ext in (1001, 1002, 5001, 5002):
+            self.star(ext, 1)
+        self.loop(20)
+        self.assertEqual([self.marks(ext) for ext in (1001, 1002, 5001, 5002)],
+                         [set(), {"leave-early"}, set(), {"leave-early"}])
+        self.assertIn("Example Film 1001", " ".join(line[2] for line in keep.validation_report()))
+        del self.home.jellyfin.items["show-5001-s1e1"]["SeriesId"]  # not even the show is known now
+        self.star(5002, 9)
+        self.loop(20)
+        self.star(5002, 1)
+        self.loop(20)
+        self.assertKept(5002, "it may be the show of that episode")
 
     def test_other_signals_go_on_protecting(self):
         for ext in (1001, 1002, 1003):
@@ -1431,6 +1517,74 @@ class TagTests(KeepCase):
 
 
 # ------------------------------------------------------------ reads that fail
+    def test_it_survives_a_heart_that_came_at_the_same_time(self):
+        """The tag was there first, but nobody had noticed it when the heart came."""
+        for enabled in ("true", "false"):
+            with self.subTest(hearts_job=enabled):
+                self.move_in()
+                self.set(FAVORITES_ENABLED=enabled)
+                self.others(1002, 1003, 1004)
+                self.home.film(1001, BOT)
+                self.home.show(5001, BOT)
+                self.switch_on()
+                for ext in (1001, 5001):
+                    self.home.tag(ext, "favorites")
+                    self.home.heart(ANNA, ext)
+                self.loop(20)
+                self.home.unheart(ANNA, 1001)
+                self.loop(80)
+                self.home.unheart(ANNA, 5001)
+                self.loop(80)
+                self.assertKept(1001)
+                self.assertKept(5001)
+
+    def test_a_star_given_before_the_removal_was_noticed(self):
+        self.home.film(1001, BOT)
+        self.switch_on()
+        self.star(1001, 9)
+        self.loop(3)
+        self.home.untag(1001, "favorites")
+        self.loop(2)
+        rated = self.now()
+        self.loop(20)
+        self.assertEqual(self.marks(1001), set())
+        self.star(1001, 10, at=rated)
+        self.loop(3)
+        self.assertKept(1001)
+
+    def test_the_tag_gets_a_new_name(self):
+        """The cleanup tool looks for the new name from now on: every kept title needs it."""
+        self.set(KEEP_MANAGE_PROFILES="true")
+        self.home.film(1001, BOT)
+        self.home.heart(ANNA, 1001)
+        self.home.film(1002, HIS)
+        self.home.heart(BEN, 1002)
+        self.home.film(1003, BOT)
+        self.star(1003, 9)
+        self.home.film(1004, BOT, "favorites")
+        self.home.show(5001, BOT)
+        self.home.heart(BEN, 5001)
+        self.home.film(1005, BOT)
+        self.switch_on()
+        self.star(1003, 9)
+        self.loop(3)
+        for ext in (1001, 1002, 1003, 1004, 5001):
+            self.assertKept(ext)
+        self.set(FAVORITES_TAG="loved")
+        forget()
+        self.home.before = lambda call: DOWN if call.service == "sonarr" else None
+        self.loop(20, tolerate=True)
+        self.home.before = None
+        self.loop(40)
+        for ext in (1001, 1002, 1003, 1004, 5001):
+            self.assertIn("loved", self.marks(ext), ext)
+        self.assertNotIn("loved", self.marks(1005))
+        self.assertEqual([self.home.profile(ext) for ext in (1001, 1002, 1003)], [BEST] * 3)
+        self.home.untag(1001, "loved")
+        self.loop(40)
+        self.assertNotIn("loved", self.marks(1001), "after that a removal by hand counts again")
+
+
 class FailedReadTests(KeepCase):
     def build(self):
         self.home.film(1001, BOT)
@@ -1802,6 +1956,214 @@ class BrakeTests(KeepCase):
 
 
 # ------------------------------------------------------------------ dry run
+    def test_a_hold_outlives_an_outage(self):
+        """Nobody knows whose heart it is while Jellyfin is down. That is no yes."""
+        for ext in range(1001, 1013):
+            self.home.film(ext, BOT)
+            if ext < 1008:
+                self.home.heart(ANNA, ext)
+        self.switch_on()
+        for ext in range(1001, 1013):
+            self.star(ext, 2)
+        self.loop(3)
+        self.one_alert()
+        self.loop(26, minutes=60)
+        for down in ("/Users", ""):
+            self.home.before = lambda call: DOWN if call.service == "jellyfin" and call.path.endswith(down) else None
+            self.loop(12, tolerate=True)
+            self.home.before = None
+            self.loop(20)
+        self.assertEqual([ext for ext in range(1001, 1013) if "leave-early" in self.marks(ext)], [])
+        self.assertEqual(len(self.home.hearts(1001)), 1)
+        self.command("confirm")
+        self.loop(20)
+        for ext in range(1001, 1013):
+            self.assertLeaving(ext)
+
+    def test_only_some_of_the_held_hearts_come_back(self):
+        """The alert promised that the others stay protected until somebody says yes."""
+        for back in ((1002,), (1002, 1003, 1004)):
+            with self.subTest(back):
+                self.move_in()
+                self.hearts_of(ANNA, 1001, 1002, 1003, 1004)
+                self.switch_on()
+                gone = (1001, 1002) if len(back) == 1 else (1001, 1002, 1003, 1004)
+                self.home.unheart(ANNA, *gone)
+                self.loop(15)
+                for ext in back:
+                    self.home.heart(ANNA, ext)
+                    self.loop(1)
+                self.loop(10)
+                self.restart()
+                self.loop(30)
+                self.assertKept(1001)
+                self.command("confirm")
+                self.loop(15)
+                self.assertEqual(self.marks(1001), set())
+                for ext in back:
+                    self.assertKept(ext)
+
+    def test_keeping_goes_on_while_a_held_heart_can_not_be_taken_off(self):
+        self.hearts_of(ANNA, 1001, 1002)
+        self.home.film(1003, BOT)
+        self.switch_on()
+        self.home.unheart(ANNA, 1002)
+        self.loop(15)  # one heart went long ago
+        self.loop(3, minutes=60)
+        self.home.unheart(ANNA, 1001)
+        self.loop(15)
+        self.star(1001, 2)
+        with self.home.broken("DELETE", "/UserFavoriteItems/film-1001-0", DOWN):
+            self.loop(2, tolerate=True)
+        self.star(1003, 9)
+        self.loop(2)
+        self.assertKept(1003)
+
+    def test_a_clock_that_goes_back_while_hearts_are_held(self):
+        self.hearts_of(ANNA, 1001, 1002, 1003)
+        self.switch_on()
+        self.home.unheart(ANNA, 1001, 1002)
+        self.loop(15)
+        self.clock._time = lambda: START.timestamp() - 3600
+        self.home.film(1004, BOT)
+        self.loop(2)
+        self.star(1004, 9, at=db.iso(START + timedelta(seconds=self.clock.ahead)))  # Trakt's clock is right
+        self.loop(30)
+        for ext in (1001, 1002, 1003, 1004):
+            self.assertKept(ext)
+
+    def test_an_old_yes_gets_no_new_date(self):
+        self.hearts_of(ANNA, 1001, 1010, 1011, 1012)
+        self.home.heart(BEN, 1001)
+        self.switch_on()
+        self.home.unheart(ANNA, 1012, 1001)
+        self.home.heart(BEN, 1001)
+        self.loop(15)
+        self.command("confirm")
+        self.loop(30, minutes=24 * 60)
+        self.home.unheart(ANNA, 1010, 1011)
+        self.loop(15)
+        self.command("confirm")
+        self.assertNotIn(["movie", 1001], db.get_state(self.conn, keep.CONFIRMED_KEY)["titles"])
+
+
+class GuardTests(KeepCase):
+    """Each of these holds back a release for a reason nobody would notice at first."""
+
+    def test_a_new_heart_in_a_list_that_can_not_be_read(self):
+        self.home.film(1001, BOT)
+        self.home.film(1002, BOT)
+        self.home.heart(BEN, 1002)
+        self.switch_on()
+        self.home.heart(BEN, 1001)
+        self.home.before = lambda call: DOWN if call.service == "jellyfin" and call.query.get("userId") == BEN else None
+        self.star(1001, 1)
+        self.loop(20, tolerate=True)
+        self.assertNotIn("leave-early", self.marks(1001))
+        self.home.before = None
+        self.loop(20)
+        self.assertKept(1001)
+
+    def test_a_tag_whose_name_is_unknown(self):
+        self.home.film(1001, BOT)
+        self.switch_on()
+        self.home.radarr.by_ext(1001)["tags"].append(999)
+        before = list(self.home.radarr.by_ext(1001)["tags"])
+        self.star(1001, 1)
+        self.loop(20)
+        self.assertEqual(self.home.radarr.by_ext(1001)["tags"], before)
+
+    def test_somebody_asks_for_it_between_decision_and_write(self):
+        self.home.film(1001, BOT)
+        self.switch_on()
+        self.star(1001, 1)
+
+        def before(call):
+            if call.service == "radarr" and re.search(r"/movie/\d+$", call.path):
+                self.home.before = None
+                self.home.tag(1001, HIS)
+
+        self.home.before = before
+        self.loop(21)
+        self.assertIsNone(self.home.before, "the tag was never added")
+        self.assertEqual([call.path for call in self.home.calls if call.method == "PUT"], [])
+
+    def test_a_low_star_for_an_earlier_copy(self):
+        self.home.film(1001, BOT)
+        self.home.radarr.by_ext(1001)["added"] = "2027-03-03T13:00:00Z"
+        self.switch_on()
+        self.star(1001, 1)
+        self.loop(20)
+        self.assertEqual(self.marks(1001), set())
+
+    def test_a_low_star_after_undo(self):
+        self.home.film(1001, BOT)
+        self.switch_on()
+        self.star(1001, 1)
+        self.loop(3)
+        self.assertLeaving(1001)
+        self.command("undo")
+        self.loop(20)
+        self.assertEqual(self.marks(1001), set())
+        self.star(1001, 2)
+        self.loop(20)
+        self.assertLeaving(1001)
+
+    def test_a_low_star_given_again_is_no_endless_work(self):
+        self.home.film(1001, BOT)
+        self.switch_on()
+        self.star(1001, 1)
+        self.loop(3)
+        self.star(1001, 2)
+        self.loop(3)
+        self.home.calls.clear()
+        self.loop(10)
+        self.assertLeaving(1001)
+        self.assertEqual([c for c in self.home.calls if c.method != "GET"], [])
+        self.assertLessEqual(self.lists_read(), 2)
+
+    def test_a_setting_that_can_not_be_read_changes_nothing(self):
+        for name, wrong, right in (("KEEP_STAR_THRESHOLD", "8 stars", "8"), ("KEEP_MODE", "yes", "on")):
+            with self.subTest(name):
+                self.move_in()
+                self.alerts.clear()
+                self.home.film(1001, BOT)
+                self.home.film(1002, BOT)
+                self.switch_on()
+                self.star(1001, 9)
+                self.loop(3)
+                self.star(1002, 9)
+                self.set(**{name: wrong})
+                self.loop(20)
+                self.assertKept(1001)
+                self.assertEqual(len(self.alerts), 1, self.alerts)
+                self.assertEqual(keep.validation_report()[0][0], "fail")
+                self.set(**{name: right})
+                self.loop(3)
+                self.assertKept(1002)
+
+    def test_capital_letters_are_no_mistake(self):
+        self.set(KEEP_MODE="ON")
+        self.assertEqual(keep.mode(), "on")
+
+    def test_the_search_after_a_crash_and_a_new_heart(self):
+        self.home.film(1001, BOT)
+        self.switch_on()
+        self.star(1001, 9)
+
+        def before(call):
+            if call.method == "POST" and call.path.endswith("/command"):
+                raise Crash()
+
+        self.home.before = before
+        with self.assertRaises(Crash):
+            self.loop(1)
+        self.restart()
+        self.home.heart(ANNA, 1001)
+        self.loop(5)
+        self.assertEqual((self.home.searches(1001), self.home.profile(1001)), (1, BEST))
+
+
 class DryRunTests(KeepCase):
     WAYS = ({"KEEP_MODE": "dry-run"}, {"DRY_RUN": "true"}, {"FAVORITES_DRY_RUN": "true"})
 
@@ -2029,9 +2391,6 @@ class ProfileTests(KeepCase):
 # ---------------------------------------------------------- the clean-up tool
 class NewTitleTests(KeepCase):
     """The lists of Radarr and Sonarr are kept for 15 minutes."""
-
-    def lists_read(self):
-        return sum(1 for call in self.home.calls if call.method == "GET" and re.search(r"/(movie|series)$", call.path))
 
     def test_a_star_for_a_title_that_was_just_added(self):
         self.switch_on()

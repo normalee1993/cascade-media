@@ -90,8 +90,10 @@ Stars are read from the connected Trakt account every 15 minutes. Infuse sends i
 - **A `favorites` tag you write or remove by hand** in Radarr or Sonarr counts too. It is noticed within 15 minutes, and a removed one stays off until a newer heart or star.
 - **Thumbs from streaming apps never count.** Trakt stores them as 3, 7 or 10 at exactly midnight.
 - **Stars given before you switched it on do nothing.** `python /app/keep.py old-stars` lists the titles with an old high star, so you can heart what should stay.
+- **A heart Jellyfin can't identify** (the title has no TMDB or TVDB number there) can't protect the title in Radarr or Sonarr. Titles it may belong to do not leave early, and `validate` names it.
+- **Renaming `FAVORITES_TAG`** while this is on writes the new tag to every title that is kept. The old tag stays on them until you delete it.
 - **Brakes:** more than 10 titles that would leave within a day, several hearts that vanish at once, or more than 10 profile moves in one go are held back until you confirm them, with one alert. Keeping a title is never held back.
-- **If something can't be read** (Jellyfin, Radarr, Sonarr or Seerr), nothing is released until it can. A wrong ID in `FAVORITES_JELLYFIN_USER_IDS` counts as such; `validate` names it.
+- **If something can't be read** (Jellyfin, Radarr, Sonarr or Seerr), nothing is released until it can. The same goes for a `KEEP_MODE` or `KEEP_STAR_THRESHOLD` with a typing error, and you get an alert. A wrong ID in `FAVORITES_JELLYFIN_USER_IDS` counts as such; `validate` names it.
 
 **Turning it on**
 

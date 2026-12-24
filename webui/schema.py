@@ -283,7 +283,8 @@ SECTIONS = [
             F("FAVORITES_TAG", "Tag", "text", "favorites", restart=True, pattern=r"^[a-z0-9-]+$",
               pattern_hint="Lowercase letters, numbers and dashes only.",
               help="Written to Radarr and Sonarr (created if missing). Make your cleanup tool "
-                   "(e.g. Maintainerr) skip titles with this tag."),
+                   "(e.g. Maintainerr) skip titles with this tag. If you rename it while \"What stays\" "
+                   "is on, every kept title gets the new tag as well."),
             F("FAVORITES_TAG_SERIES", "Tag hearted shows too", "bool", "true", restart=True,
               help="Off = movies only. TV quality is never changed either way. A show kept by \"What "
                    "stays\" gets the tag in any case."),

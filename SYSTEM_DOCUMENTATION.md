@@ -518,11 +518,14 @@ These do nothing:
 - a `favorites` tag that a person took off in Radarr or Sonarr stays off until a newer heart, star or tag.
 
 ### Safety
-- **Unknown is not "gone".** While one account, Radarr, Sonarr or Seerr can't be read, nothing is released and nothing leaves early. Keeping goes on.
-- **A heart is gone** after two looks at least 10 minutes apart that find the title without it. If the title itself is missing in Jellyfin (a better copy replaces it), the heart counts as `missing` and still protects.
+- **Unknown is not "gone".** While one account, Radarr, Sonarr or Seerr can't be read, nothing is released and nothing leaves early. Keeping goes on. The same for a title whose name matches a hearted item without a TMDB or TVDB number, and for every show while a hearted episode has no known show.
+- **A setting that can't be read** (`KEEP_MODE`, `KEEP_STAR_THRESHOLD`) stops the pass with one alert. Its default is `off`, which would release what the stars keep.
+- **`FAVORITES_TAG` has a new name:** the name in use is kept in `app_state` (`keep:tag`). Until every kept title carries the new one, a missing tag does not count as taken off by hand, and no film profile is moved.
+- **A tag found by the hearts job** that it did not write itself is noted in `app_state` (`favorites:found-tag`) and counts as written by hand.
+- **A heart is gone** after two looks at least 10 minutes apart that find the title without it. If the title itself is missing in Jellyfin (a better copy replaces it), the heart counts as `missing` and still protects. A heart that was off for even one look and is on again is a new heart with a new time.
 - **Stored first, done second.** The verdict is written to `keep_titles` before the first request, and a heart or tag the container takes off is stored as `removing` before that. So a crash never looks like something a person did, and the next pass goes on where it stopped.
 - **Protection comes first:** all new kept titles get their tag in one request; the tag that lets go comes off last.
-- **Brakes** (`keep.py confirm` lets the held ones go): more than 10 titles that would lose their place within 24 hours; two or more hearts, or all hearts of one account, gone within an hour; more than 10 profile moves in one pass; a film list of 20 or more files without a single Remux. One alert each. Keeping is never held back.
+- **Brakes** (`keep.py confirm` lets the held ones go): more than 10 titles that would lose their place within 24 hours; two or more hearts, or all hearts of one account, gone within an hour; more than 10 profile moves in one pass; a film list of 20 or more files without a single Remux. One alert each. What is held stays held until `confirm`, also when only some of the hearts come back or a service was down in between. Keeping is never held back.
 - A title that failed is tried again after 1, 5 and then every 15 minutes, with one alert after 3 failures.
 
 ### Dry run

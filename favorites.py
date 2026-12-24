@@ -33,6 +33,7 @@ media_automation is imported for its API helpers; media_automation never
 imports this module.
 """
 
+import json
 import logging
 import os
 import re
@@ -42,6 +43,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 import alerts
+import db
 import media_automation as ma
 from security_utils import redact, safe_log
 
@@ -90,6 +92,8 @@ UNMATCHED_RECHECK_SECONDS = 15 * 60
 SEARCH_RETRY_SECONDS = 5 * 60
 REFS_TTL_SECONDS = 10 * 60
 ALERT_COOLDOWN_SECONDS = 24 * 3600
+
+FOUND_TAGS_KEY = "favorites:found-tag"  # app_state: [[media_type, ext_id]], see _note_found_tag()
 
 # Per-process state. Only the single loop thread (or the CLI) touches it.
 _state = {
@@ -231,6 +235,21 @@ def _record(conn, media_type, ext_id, arr_id, title, user, action,
     conn.commit()
 
 
+def _note_found_tag(conn, media_type, ext_id, info):
+    """The title had the tag before its heart was handled, so a person wrote it.
+    keep.py asks for this later; its own calls (with a "why") don't count."""
+    found = found_tags(conn)
+    if "why" not in info and [media_type, ext_id] not in found:
+        db.ensure_schema(conn)
+        db.set_state(conn, FOUND_TAGS_KEY, found + [[media_type, ext_id]])
+
+
+def found_tags(conn):
+    """[[media_type, ext_id]] of the titles whose tag a person wrote before their heart came."""
+    row = _query(conn, "SELECT value FROM app_state WHERE key=?", (FOUND_TAGS_KEY,))
+    return json.loads(row[0][0]) if row else []
+
+
 def stop_waiting(conn, media_type, ext_id):
     """Forget the search and the download this title is still waiting for. The row
     stays, so a heart that is still on is not taken for a new one."""
@@ -250,6 +269,9 @@ def forget(conn, media_type, ext_id):
     if _query(conn, "SELECT 1 FROM favorite_items WHERE media_type=? AND ext_id=?", (media_type, ext_id)):
         conn.execute("DELETE FROM favorite_items WHERE media_type=? AND ext_id=?", (media_type, ext_id))
         conn.commit()
+    found = found_tags(conn)
+    if [media_type, ext_id] in found:
+        db.set_state(conn, FOUND_TAGS_KEY, [key for key in found if key != [media_type, ext_id]])
     _state["dry_logged"].discard((media_type, ext_id))
     _state["unmatched"].pop((media_type, ext_id), None)
 
@@ -483,6 +505,8 @@ def process_movie(conn, tmdb_id, info, refs, dry, session=None):
             after = ma.radarr_get(f"/movie/{movie_id}", session=session) or {}
             if tag_id not in (after.get("tags") or []):
                 raise RuntimeError(f"Radarr did not apply the tag to '{label}'")
+        else:
+            _note_found_tag(conn, "movie", tmdb_id, info)
         _record(conn, "movie", tmdb_id, movie_id, movie.get("title"), user, "tagged")
         log.info(f"Favorites: tagged '{label}' with '{FAVORITES_TAG}' ({where}; "
                  f"{why})")
@@ -495,6 +519,8 @@ def process_movie(conn, tmdb_id, info, refs, dry, session=None):
         return "would_upgrade"
 
     tag_id = ensure_tag("radarr", session=session)
+    if tag_id in (movie.get("tags") or []) and not unfinished:
+        _note_found_tag(conn, "movie", tmdb_id, info)
     # One atomic call: profile + tag + monitored. The editor endpoint only
     # touches the fields it is given, so nothing else on the movie can be
     # clobbered by a stale copy.
@@ -686,6 +712,8 @@ def process_series(conn, tvdb_id, info, dry, session=None):
         after = ma.sonarr_get(f"/series/{show['id']}", session=session) or {}
         if tag_id not in (after.get("tags") or []):
             raise RuntimeError(f"Sonarr did not apply the tag to '{label}'")
+    else:
+        _note_found_tag(conn, "series", tvdb_id, info)
     _record(conn, "series", tvdb_id, show["id"], show.get("title"), user, "tagged")
     log.info(f"Favorites: tagged show '{label}' with '{FAVORITES_TAG}' "
              f"(all seasons; {why})")

@@ -2391,7 +2391,7 @@ def _print_report(report):
 
 def _probe_keep(results):
     """Optional. Stars and removed hearts, read-only; the checks live in keep.py."""
-    if settings.value("KEEP_MODE") == "off":
+    if settings.value("KEEP_MODE") == "off" and not settings.problem("KEEP_MODE"):
         results["optional_unset"].append("Stars and hearts (KEEP_MODE=off)")
         return
     try:

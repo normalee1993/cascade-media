@@ -43,8 +43,13 @@ def _url(path):
 def _get(path):
     """The JSON answer, or None. One try; every caller comes by again."""
     try:
-        return ma._api_request_with_retry(requests.get, _url(path), {"Accept": "application/json"}, max_retries=1)
-    except requests.exceptions.RequestException as e:
+        # Not through the shared helper: it logs an error for every try, and this loop runs all day.
+        resp = requests.get(_url(path), headers={"Accept": "application/json"}, timeout=ma._call_timeout(),
+                            allow_redirects=False)
+        if not 200 <= resp.status_code < 300:
+            raise ValueError(f"HTTP {resp.status_code}")
+        return resp.json()
+    except (requests.exceptions.RequestException, ValueError) as e:
         _warn(f"Maintainerr could not be read: {redact(e)}")
         return None
 
