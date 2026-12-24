@@ -24,6 +24,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
+import alerts
 import db
 from security_utils import (clamp_retry_after, jellyfin_auth_headers, redact, redact_exception,
                             same_host_redirect,
@@ -316,6 +317,34 @@ def sonarr_post(endpoint, data, session=None):
     return _api_request_with_retry(requests.post, f"{SONARR_URL}/api/v3{endpoint}", SONARR_HEADERS, session=session, json=data)
 
 
+def set_season_flags(series_id, flags, session=None):
+    """Switch seasons of a show on or off: `flags` is {season number: bool}.
+
+    A season's flag decides whether episodes announced later are monitored.
+    /seasonpass without monitoringOptions changes only the flags. Saving the whole show
+    would also set every episode of a changed season, and overwrite whatever
+    another job (the favorites tag) wrote to the show in the meantime.
+    """
+    if not flags:
+        return
+    if DRY_RUN:
+        log.info(f"  [DRY RUN] Would set the season flags of series {series_id}: {flags}")
+        return
+    seasons = [{"seasonNumber": number, "monitored": on} for number, on in sorted(flags.items())]
+    sonarr_post("/seasonpass", {"series": [{"id": series_id, "seasons": seasons}]}, session=session)
+
+
+def set_episodes_monitored(ids, monitored, session=None):
+    """Switch episodes on or off in one call; their season flags stay as they are."""
+    ids = list(ids)
+    if not ids:
+        return
+    if DRY_RUN:
+        log.info(f"  [DRY RUN] Would set {len(ids)} episodes to {'monitored' if monitored else 'unmonitored'}")
+        return
+    sonarr_put("/episode/monitor", {"episodeIds": ids, "monitored": monitored}, session=session)
+
+
 def radarr_get(endpoint, session=None):
     """GET request to Radarr API."""
     return _api_request_with_retry(requests.get, f"{RADARR_URL}/api/v3{endpoint}", RADARR_HEADERS, session=session)
@@ -515,6 +544,11 @@ def sabnzbd_set_priority(nzo_id, priority, session=None):
 _SAB_RANKS = {"low": -1, "normal": 0, "high": 1, "force": 2, "repair": 3}
 
 
+def sabnzbd_is_paused(slot):
+    """True if this job itself is paused in SABnzbd."""
+    return str(slot.get("status", "")).lower() == "paused"
+
+
 def sabnzbd_raise_priority(slot, level, session=None):
     """Raise a queue slot to `level` (1=high, 2=force), never lower it.
 
@@ -522,7 +556,7 @@ def sabnzbd_raise_priority(slot, level, session=None):
     nothing to do: already that high, DRY_RUN, or paused, because any change of
     priority makes SABnzbd resume a paused job.
     """
-    if str(slot.get("status", "")).lower() == "paused":
+    if sabnzbd_is_paused(slot):
         return None
     if _SAB_RANKS.get(str(slot.get("priority", "")).strip().lower(), 0) >= level:
         return None
@@ -751,7 +785,7 @@ def check_db_writable(conn):
     """Probe DB writability before doing work that depends on persistence.
 
     Mirrors trakt_discovery.check_db_writable but is intentionally self-contained
-    (media_automation has no alert infra, and must not import trakt_discovery).
+    (media_automation must not import trakt_discovery).
 
     On a bind-mounted DB that is root-owned while the container runs as uid 99,
     SQLite opens the file read-only. init_db's CREATE TABLE IF NOT EXISTS would
@@ -1042,9 +1076,10 @@ def apply_monitoring(series_id, title, episodes, target_seasons, all_seasons):
     Args:
         target_seasons: set of season numbers to fully monitor
 
-    Issues three Sonarr API calls instead of one per episode:
-      1. PUT /series/{id}            — flips seasons[].monitored. Goes FIRST so
-         Sonarr stops auto-searching unmonitored seasons as quickly as possible.
+    Issues at most three Sonarr API calls instead of one per episode:
+      1. POST /seasonpass            — the season flags that are wrong. Goes FIRST
+         so that episodes Sonarr adds meanwhile get the right state. It leaves the
+         episodes alone, so `episodes` is still true for steps 2 and 3.
       2. PUT /episode/monitor (unmonitor list) — bulk-flip everything that
          should be off (E02+ of preview seasons, specials).
       3. PUT /episode/monitor (monitor list)   — bulk-flip preview E01s on.
@@ -1089,30 +1124,25 @@ def apply_monitoring(series_id, title, episodes, target_seasons, all_seasons):
 
     changes_made = len(to_monitor) + len(to_unmonitor)
 
-    # Update season-level monitored flags. Non-target seasons MUST be False —
-    # setting them True causes Sonarr to re-monitor every episode within and
-    # undo our preview-only setup.
+    # Season flags: target seasons on, all others off. A flag that is on makes
+    # Sonarr monitor every episode announced later, and undo our preview-only setup.
     series_detail = sonarr_get(f"/series/{series_id}")
     if not isinstance(series_detail, dict):
-        # Without the series body we cannot flip the season-level monitored gate
-        # (which MUST go first). Bail rather than push a None body or apply
-        # episode flips without the gate and trigger unwanted Sonarr searches.
+        # Without the show we don't know its season flags, which go first. Change
+        # nothing rather than only half of it.
         log.warning(f"  Could not fetch series detail for {title} (id {series_id}); skipping monitoring update this pass")
         return 0
-    for season_info in series_detail.get("seasons", []):
-        sn = season_info["seasonNumber"]
-        season_info["monitored"] = sn in target_seasons
+    flags = {season["seasonNumber"]: season["seasonNumber"] in target_seasons
+             for season in series_detail.get("seasons", [])
+             if season.get("monitored") != (season["seasonNumber"] in target_seasons)}
 
     if DRY_RUN:
         for line in dry_run_changes:
             log.info(line)
-    else:
-        # Order matters: season-level gate first, then unmonitor, then monitor.
-        sonarr_put(f"/series/{series_id}", series_detail)
-        if to_unmonitor:
-            sonarr_put("/episode/monitor", {"episodeIds": to_unmonitor, "monitored": False})
-        if to_monitor:
-            sonarr_put("/episode/monitor", {"episodeIds": to_monitor, "monitored": True})
+    # Order matters: season flags first, then unmonitor, then monitor.
+    set_season_flags(series_id, flags)
+    set_episodes_monitored(to_unmonitor, False)
+    set_episodes_monitored(to_monitor, True)
 
     other_count = len(all_seasons - target_seasons)
     log.info(f"  Set monitoring for {title}: Seasons {sorted(target_seasons)} (full) + E01 of {other_count} other seasons ({changes_made} changes)")
@@ -1288,8 +1318,8 @@ def process_single_series(conn, series_id):
 
 
 def cleanup_unwanted_queue_items(series_id, title):
-    """Cancel queued downloads for unmonitored episodes of a series.
-    Returns number of cancelled items."""
+    """Cancel queued downloads that hold only unmonitored episodes of a series.
+    Returns the number of cancelled downloads."""
     try:
         episodes = sonarr_get(f"/episode?seriesId={series_id}")
     except Exception as e:
@@ -1308,43 +1338,30 @@ def cleanup_unwanted_queue_items(series_id, title):
     if not unmonitored_episode_ids:
         return 0
 
+    queue = arr_queue("sonarr")
+    if queue is None:
+        return 0
+
+    # Sonarr lists one record per episode, so a double episode or a season pack
+    # has several with the same downloadId. A release that still waits for the
+    # download client has none and is judged by itself.
+    downloads = {}
+    for item in queue:
+        downloads.setdefault(item.get("downloadId") or ("waiting", item.get("id")), []).append(item)
+
     cancelled = 0
-    page = 1
-    page_size = 100
-
-    while True:
+    for items in downloads.values():
+        if not all(item.get("seriesId") == series_id and item.get("episodeId") in unmonitored_episode_ids
+                   for item in items):
+            continue
+        queue_id = items[0].get("id")
         try:
-            queue_data = sonarr_get(f"/queue?page={page}&pageSize={page_size}&includeUnknownSeriesItems=false")
+            sonarr_delete(f"/queue/{queue_id}?removeFromClient=true&blocklist=false")
+            cancelled += 1
         except Exception as e:
-            log.warning(f"  Failed to get queue page {page}: {e}")
-            break
+            log.warning(f"  Failed to cancel queue item {queue_id}: {e}")
 
-        if not queue_data:
-            break
-
-        records = queue_data.get("records", [])
-        if not records:
-            break
-
-        for item in records:
-            if item.get("seriesId") != series_id:
-                continue
-
-            episode_id = item.get("episodeId")
-            if episode_id in unmonitored_episode_ids:
-                try:
-                    sonarr_delete(f"/queue/{item['id']}?removeFromClient=true&blocklist=false")
-                    cancelled += 1
-                except Exception as e:
-                    log.warning(f"  Failed to cancel queue item {item['id']}: {e}")
-
-        total_records = queue_data.get("totalRecords", 0)
-        if page * page_size >= total_records:
-            break
-
-        page += 1
-
-    if cancelled > 0:
+    if cancelled > 0 and not DRY_RUN:
         log.info(f"  Cancelled {cancelled} unwanted downloads for {title}")
 
     return cancelled
@@ -1765,10 +1782,14 @@ def unlock_and_download_season(conn, sonarr_id, season_number, series_name, unlo
         log.info(f"  [DRY RUN] Would monitor all {len(season_episodes)} episodes of "
                  f"{series_name} S{season_number:02d}")
     else:
-        for ep in season_episodes:
-            if not ep.get("monitored"):
-                ep["monitored"] = True
-                sonarr_put(f"/episode/{ep['id']}", ep, session=session)
+        # Without the season flag, episodes announced from now on would stay off.
+        try:
+            set_season_flags(sonarr_id, {season_number: True}, session=session)
+        except Exception as e:
+            log.warning(f"  Failed to switch on {series_name} Season {season_number} itself, "
+                        f"episodes announced later will be missing: {e}")
+        set_episodes_monitored([ep["id"] for ep in season_episodes if not ep.get("monitored")], True,
+                               session=session)
 
         try:
             sonarr_post("/command", {
@@ -1964,6 +1985,141 @@ def check_user_progress(conn, user_id, series_by_title, series_by_tvdb, all_seri
 
 
 # ============================================================
+# ONE-TIME REPAIR: episodes announced after their season was unlocked
+# ============================================================
+# Up to v1.13.2 an unlock switched on the known episodes but not the season, so
+# episodes announced later stayed off and were never fetched.
+REPAIR_KEY = "repair:missed-episodes"  # in app_state; there once the repair is over
+REPAIR_MAX_SEASONS, REPAIR_MAX_EPISODES = 3, 20
+
+
+def find_missed_episodes(conn, all_series, session=None):
+    """The episodes the old unlock missed. Reads only; `all_series` is Sonarr's /series.
+
+    Returns [{"series_id", "title", "season", "missed", "upcoming"}], the last two
+    as lists of Sonarr's episodes, or None if anything could not be read.
+
+    Sonarr also switches an episode off when its file is deleted, and those must
+    stay away. They have a history, a missed episode has none at all.
+    """
+    unlocked = {}
+    for sonarr_id, season, unlocked_at in conn.execute(
+            "SELECT sonarr_id, season_number, unlocked_at FROM unlocked_seasons ORDER BY season_number"):
+        unlocked.setdefault(sonarr_id, {})[season] = unlocked_at
+
+    now = datetime.now(timezone.utc)
+    found = []
+    try:
+        for series in all_series:
+            if series.get("monitored") is False:
+                continue  # somebody switched the whole show off
+            series_id = series["id"]
+            flags = {s["seasonNumber"]: s.get("monitored") for s in series.get("seasons") or []}
+            seasons = {n: _parse_jf_datetime(at) for n, at in unlocked.get(series_id, {}).items()
+                       if flags.get(n) is False}
+            if not seasons:
+                continue
+            episodes = sonarr_get(f"/episode?seriesId={series_id}", session=session)
+            if not isinstance(episodes, list):
+                raise ValueError(f"no usable episode list for series {series_id}")
+            for season, unlocked_at in seasons.items():
+                off = [(ep, _parse_jf_datetime(ep.get("airDateUtc"))) for ep in episodes
+                       if ep.get("seasonNumber") == season
+                       and ep.get("monitored") is False and ep.get("hasFile") is False]
+                missed = [ep for ep, airs in off if unlocked_at and airs and unlocked_at < airs <= now]
+                if not missed:
+                    continue
+                history = sonarr_get(f"/history/series?seriesId={series_id}&seasonNumber={season}", session=session)
+                if not isinstance(history, list):
+                    raise ValueError(f"no usable history for series {series_id}")
+                known = {event["episodeId"] for event in history}
+                missed = [ep for ep in missed if ep["id"] not in known]
+                if missed:
+                    found.append({"series_id": series_id, "title": series.get("title", series_id), "season": season,
+                                  "missed": missed,
+                                  "upcoming": [ep for ep, airs in off
+                                               if (airs is None or airs > now) and ep["id"] not in known]})
+    except Exception as e:
+        log.warning(f"Could not look for missed episodes, trying again at the next poll: {redact(e)}")
+        return None
+    return found
+
+
+def _repair_season(item):
+    """Switch on one season of find_missed_episodes() and search for what is
+    missing. False if Sonarr did not take it; then all is as before."""
+    series_id, season = item["series_id"], item["season"]
+    label = f"{item['title']} Season {season}"
+    missed = [ep["id"] for ep in item["missed"]]
+    ids = missed + [ep["id"] for ep in item["upcoming"]]
+    try:
+        set_season_flags(series_id, {season: True})
+        set_episodes_monitored(ids, True)
+    except Exception as e:
+        log.warning(f"  Could not switch on the missed episodes of {label}, trying again at the next poll: {redact(e)}")
+        # Half of it would hide the season from the next try. All of them were off before.
+        for undo in (lambda: set_episodes_monitored(ids, False), lambda: set_season_flags(series_id, {season: False})):
+            try:
+                undo()
+            except Exception as again:
+                log.error(f"  Could not undo it either, please check {label} in Sonarr: {redact(again)}")
+        return False
+    try:
+        sonarr_post("/command", {"name": "EpisodeSearch", "episodeIds": missed})
+        log.info(f"  Triggered search for {len(missed)} missed episodes of {label}")
+    except Exception as e:
+        log.warning(f"  Could not search for the missed episodes of {label}, "
+                    f"please start the search in Sonarr: {redact(e)}")
+    return True
+
+
+def repair_missed_episodes(conn):
+    """Fetch the episodes the old unlock missed, once per database."""
+    if db.get_state(conn, REPAIR_KEY) is not None:
+        return
+    log.info("=== Looking for episodes that were announced after their season was unlocked ===")
+    try:
+        all_series = sonarr_get("/series")
+    except Exception as e:
+        log.warning(f"Could not read the shows in Sonarr: {redact(e)}")
+        return
+    if not isinstance(all_series, list) or not all_series:
+        log.warning("Sonarr /series returned no usable list; looking for missed episodes at the next poll")
+        return
+    found = find_missed_episodes(conn, all_series)
+    if found is None:
+        return
+
+    for item in found:
+        numbers = ", ".join(f"E{_fmt_num(ep.get('episodeNumber'))}" for ep in item["missed"])
+        log.info(f"  {'[DRY RUN] ' if DRY_RUN else ''}Missed: {item['title']} S{item['season']:02d} {numbers} "
+                 f"({len(item['upcoming'])} more have not aired yet)")
+    counts = {"seasons": len(found), "episodes": sum(len(item["missed"]) for item in found)}
+    too_many = counts["seasons"] > REPAIR_MAX_SEASONS or counts["episodes"] > REPAIR_MAX_EPISODES
+    if DRY_RUN:
+        log.info(f"  [DRY RUN] Would {'only send an alert about' if too_many else 'fetch'} "
+                 f"{counts['episodes']} missed episodes in {counts['seasons']} seasons")
+        return
+
+    if too_many:
+        log.warning(f"  {counts['episodes']} missed episodes in {counts['seasons']} seasons are more than "
+                    f"expected; nothing was changed")
+        db.set_state(conn, REPAIR_KEY, {**counts, "repaired": 0})
+        alerts.notify(conn, "season-repair", "Missed episodes found, nothing was changed",
+                      f"Cascade Media found {counts['episodes']} episodes in {counts['seasons']} seasons that were "
+                      f"announced after the season was unlocked and never fetched. It repairs at most "
+                      f"{REPAIR_MAX_EPISODES} episodes in {REPAIR_MAX_SEASONS} seasons by itself, so it changed "
+                      f"nothing and will not try again.\n"
+                      f"The log of the container lists them. For those you want: switch on the season and its "
+                      f"episodes in Sonarr and start a search there.")
+        return
+
+    if all([_repair_season(item) for item in found]):
+        db.set_state(conn, REPAIR_KEY, {**counts, "repaired": 1})
+        log.info(f"  Missed episodes: {counts['episodes']} in {counts['seasons']} seasons; this was a one-time check")
+
+
+# ============================================================
 # TASK 3: Process existing series that were added before this script
 # ============================================================
 def process_existing_series(conn):
@@ -2144,7 +2300,8 @@ def boost_season_priority(conn, series_id, season_number, title, force_e02=False
 
     # Retry loop with exponential backoff
     wait_intervals = [SABNZBD_QUEUE_WAIT_SECONDS, 30, 60]  # Initial wait, then +30s, +60s
-    boosted = 0
+    boosted = 0  # raised by us
+    settled = 0  # nothing left to do: raised, already that high, or paused by somebody
 
     for attempt in range(max_retries):
         # Wait before checking queue (except we already waited before calling this function on first attempt)
@@ -2164,20 +2321,11 @@ def boost_season_priority(conn, series_id, season_number, title, force_e02=False
             log.info(f"  Attempt {attempt + 1}/{max_retries}: Checking SABnzbd queue...")
 
         # Get Sonarr queue to find download IDs for this season's episodes
-        try:
-            sonarr_queue = sonarr_get(f"/queue?page=1&pageSize=200&includeUnknownSeriesItems=false", session=session)
-        except Exception as e:
-            log.warning(f"  Failed to get Sonarr queue for priority boost: {e}")
+        records = arr_queue("sonarr", session=session)
+        if records is None:
             if attempt == max_retries - 1:
                 return
             continue
-
-        if not sonarr_queue:
-            if attempt == max_retries - 1:
-                return
-            continue
-
-        records = sonarr_queue.get("records", [])
 
         # Find queue items for this series/season and collect their download IDs
         download_ids = {}  # download_id -> episode_number
@@ -2220,19 +2368,18 @@ def boost_season_priority(conn, series_id, season_number, title, force_e02=False
             else:
                 continue
 
-            if DRY_RUN:
-                log.info(f"  [DRY RUN] Would set {title} S{season_number:02d}E{ep_num:02d} "
+            raised = sabnzbd_raise_priority(slot, priority, session=session)
+            if raised is False:
+                log.warning(f"  Failed to set priority for {title} S{season_number:02d}E{ep_num:02d}")
+                continue
+            settled += 1
+            if raised:
+                log.info(f"  Set {title} S{season_number:02d}E{ep_num:02d} "
                          f"to {priority_name} priority in SABnzbd")
-            else:
-                if sabnzbd_set_priority(nzo_id, priority, session=session):
-                    log.info(f"  Set {title} S{season_number:02d}E{ep_num:02d} "
-                             f"to {priority_name} priority in SABnzbd")
-                    boosted += 1
-                else:
-                    log.warning(f"  Failed to set priority for {title} S{season_number:02d}E{ep_num:02d}")
+                boosted += 1
 
-        # If we found and boosted items, we're done
-        if boosted > 0 or DRY_RUN:
+        # If we found the downloads, we're done
+        if settled > 0 or DRY_RUN:
             if not DRY_RUN:  # a note from a dry run would make the later real run skip the boost
                 mark_season_boosted(conn, series_id, season_number)
             log.info(f"  Priority boost complete for {title} S{season_number:02d}: {boosted} items updated")
@@ -2415,18 +2562,13 @@ def _boost_in_progress_season(conn, sonarr_id, season_number, title):
     if not ep_number_map:
         return
 
-    try:
-        sonarr_queue = sonarr_get("/queue?page=1&pageSize=200&includeUnknownSeriesItems=false")
-    except Exception as e:
-        log.warning(f"  In-progress boost: failed to get Sonarr queue for {title}: {e}")
-        return
-
-    if not sonarr_queue:
+    sonarr_queue = arr_queue("sonarr")
+    if sonarr_queue is None:
         return
 
     # download_id -> episode_number for this series/season's queued items.
     download_ids = {}
-    for queue_item in sonarr_queue.get("records", []):
+    for queue_item in sonarr_queue:
         if queue_item.get("seriesId") != sonarr_id:
             continue
         ep_id = queue_item.get("episodeId")
@@ -2451,18 +2593,17 @@ def _boost_in_progress_season(conn, sonarr_id, season_number, title):
             log.debug(f"  {title} S{season_number:02d}E{ep_num:02d} already in-progress boosted, skipping")
             continue
 
-        if DRY_RUN:
-            log.info(f"  [DRY RUN] Would set {title} S{season_number:02d}E{ep_num:02d} "
-                     f"to High priority (in-progress boost)")
-            continue
-
-        if sabnzbd_set_priority(nzo_id, 1):
-            log.info(f"  Set {title} S{season_number:02d}E{ep_num:02d} "
-                     f"to High priority (in-progress boost)")
-            mark_episode_boosted(conn, sonarr_id, season_number, ep_num)
-        else:
+        raised = sabnzbd_raise_priority(slot, 1)
+        if raised is False:
             log.warning(f"  In-progress boost: failed to set priority for "
                         f"{title} S{season_number:02d}E{ep_num:02d}")
+            continue
+        if raised:
+            log.info(f"  Set {title} S{season_number:02d}E{ep_num:02d} "
+                     f"to High priority (in-progress boost)")
+        elif DRY_RUN or sabnzbd_is_paused(slot):
+            continue  # not settled: look again at the next poll
+        mark_episode_boosted(conn, sonarr_id, season_number, ep_num)
 
 
 # ============================================================
@@ -2603,6 +2744,9 @@ def check_active_playback(conn, session=None, stop_event=None):
 # ============================================================
 # DATABASE CLEANUP
 # ============================================================
+_SERIES_TABLES = ("processed_series", "unlocked_seasons", "priority_boosts", "episode_boosts")
+
+
 def cleanup_stale_db_entries(conn):
     """Remove DB entries for series that no longer exist in Sonarr.
 
@@ -2613,6 +2757,11 @@ def cleanup_stale_db_entries(conn):
     plausibly the full series list.
     """
     try:
+        # Read before Sonarr's list: a show that a webhook adds in between must
+        # not look removed. Rows of a show can be in any of the tables.
+        c = conn.cursor()
+        known_ids = {row[0] for table in _SERIES_TABLES for row in c.execute(f"SELECT sonarr_id FROM {table}")}
+
         all_series = sonarr_get("/series")
 
         # Plausibility guard 1: response must be a non-empty list. None (decode
@@ -2625,47 +2774,34 @@ def cleanup_stale_db_entries(conn):
 
         active_ids = {s["id"] for s in all_series}
 
-        c = conn.cursor()
-        c.execute("SELECT sonarr_id, title FROM processed_series")
-        rows = c.fetchall()
-
         # Plausibility guard 2: if the DB tracks series but the snapshot overlaps
         # with NONE of them, the snapshot is almost certainly truncated/wrong
         # rather than a legitimate wholesale library change. Bailing here avoids
         # wiping every processed/unlock/boost row at once.
-        if rows and not any(sid in active_ids for sid, _ in rows):
+        if known_ids and not known_ids & active_ids:
             log.warning(
-                f"Skipping stale-DB cleanup: none of {len(rows)} tracked series "
+                f"Skipping stale-DB cleanup: none of {len(known_ids)} tracked series "
                 f"appear in the {len(active_ids)}-item Sonarr snapshot (likely truncated)"
             )
             return
 
-        stale_ids = [(sid, title) for sid, title in rows if sid not in active_ids]
+        stale_ids = sorted(known_ids - active_ids)
         if not stale_ids:
             return
 
         if DRY_RUN:
-            log.info(f"  [DRY RUN] Would remove {len(stale_ids)} stale entries from the database")
+            log.info(f"  [DRY RUN] Would remove {len(stale_ids)} stale series from the database")
             return
 
-        for sid, title in stale_ids:
-            log.info(f"  Cleaning up stale DB entry: '{title}' (ID: {sid})")
+        titles = dict(c.execute("SELECT sonarr_id, title FROM processed_series"))
+        for sid in stale_ids:
+            log.info(f"  Cleaning up stale DB entry: '{titles.get(sid, 'title unknown')}' (ID: {sid})")
 
         with conn:
-            c.execute(
-                f"DELETE FROM processed_series WHERE sonarr_id NOT IN ({','.join('?' * len(active_ids))})",
-                list(active_ids)
-            )
-            c.execute(
-                f"DELETE FROM unlocked_seasons WHERE sonarr_id NOT IN ({','.join('?' * len(active_ids))})",
-                list(active_ids)
-            )
-            c.execute(
-                f"DELETE FROM priority_boosts WHERE sonarr_id NOT IN ({','.join('?' * len(active_ids))})",
-                list(active_ids)
-            )
+            for table in _SERIES_TABLES:
+                c.executemany(f"DELETE FROM {table} WHERE sonarr_id = ?", [(sid,) for sid in stale_ids])
 
-        log.info(f"  Removed {len(stale_ids)} stale entries from database")
+        log.info(f"  Removed {len(stale_ids)} stale series from database")
     except Exception as e:
         log.warning(f"DB cleanup failed: {e}")
 
@@ -2682,21 +2818,31 @@ def run_once():
     log.info("=" * 60)
 
     conn = init_db()
+    failed = []
 
     try:
         if not check_db_writable(conn):
             return
-        set_initial_monitoring(conn)
-        check_watch_progress(conn)
-        boost_in_progress_episodes(conn)
-        resolve_all_blocked_imports()
-        cleanup_stale_db_entries(conn)
-    except Exception as e:
-        log.error(f"Error during automation run: {e}", exc_info=True)
+        # Each step by itself: one that fails must not keep the others from running.
+        for name, step in (
+                ("new series", lambda: set_initial_monitoring(conn)),
+                ("watch progress", lambda: check_watch_progress(conn)),
+                ("missed episodes", lambda: repair_missed_episodes(conn)),
+                ("in-progress boost", lambda: boost_in_progress_episodes(conn)),
+                ("blocked imports", lambda: resolve_all_blocked_imports()),
+                ("database cleanup", lambda: cleanup_stale_db_entries(conn))):
+            try:
+                step()
+            except Exception as e:
+                log.error(f"Error during automation run, step '{name}': {e}", exc_info=True)
+                failed.append(name)
     finally:
         conn.close()
 
-    log.info("Media Automation run complete")
+    if failed:
+        log.warning(f"Media Automation run complete, failed steps: {', '.join(failed)}")
+    else:
+        log.info("Media Automation run complete")
 
 
 def run_catchup():
@@ -2756,7 +2902,10 @@ def run_reprocess(series_id):
         # Clear from DB. Not in a dry run: the next real poll would take the seasons
         # for locked, switch every episode on again and search for them.
         if DRY_RUN:
-            log.info(f"  [DRY RUN] Would clear the DB entries for {title}")
+            seasons = conn.execute("SELECT COUNT(*) FROM unlocked_seasons WHERE sonarr_id = ?",
+                                   (series_id,)).fetchone()[0]
+            log.info(f"  [DRY RUN] Would delete the DB entries for {title}: "
+                     f"its setup and {seasons} unlocked seasons")
         else:
             with conn:
                 c = conn.cursor()

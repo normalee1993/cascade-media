@@ -176,7 +176,7 @@ class InProgressBoostSweepTests(unittest.TestCase):
 
     def test_in_window_boosts_queued_episode(self):
         set_pri = self._run(watched_days_ago=1)
-        set_pri.assert_called_once_with("NZO-E02", 1)  # priority 1 == High
+        set_pri.assert_called_once_with("NZO-E02", 1, session=None)  # priority 1 == High
         self.assertTrue(
             media_automation.is_episode_boosted(self.conn, self.SERIES_ID, self.SEASON, 2))
 
