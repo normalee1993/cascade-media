@@ -1989,8 +1989,17 @@ def check_user_progress(conn, user_id, series_by_title, series_by_tvdb, all_seri
 # ============================================================
 # Up to v1.13.2 an unlock switched on the known episodes but not the season, so
 # episodes announced later stayed off and were never fetched.
-REPAIR_KEY = "repair:missed-episodes"  # in app_state; there once the repair is over
+REPAIR_KEY = "repair:missed-episodes"  # in app_state: the plan, "pending" until all of it is done
 REPAIR_MAX_SEASONS, REPAIR_MAX_EPISODES = 3, 20
+REPAIR_MAX_TRIES = 10  # polls that tried a season and failed
+
+
+def _episodes_with_history(series_id, season, session=None):
+    """Ids of the episodes Sonarr ever grabbed, imported or deleted. Raises if unknown."""
+    history = sonarr_get(f"/history/series?seriesId={series_id}&seasonNumber={season}", session=session)
+    if not isinstance(history, list):
+        raise ValueError(f"no usable history for series {series_id}")
+    return {event["episodeId"] for event in history}
 
 
 def find_missed_episodes(conn, all_series, session=None):
@@ -2029,10 +2038,7 @@ def find_missed_episodes(conn, all_series, session=None):
                 missed = [ep for ep, airs in off if unlocked_at and airs and unlocked_at < airs <= now]
                 if not missed:
                     continue
-                history = sonarr_get(f"/history/series?seriesId={series_id}&seasonNumber={season}", session=session)
-                if not isinstance(history, list):
-                    raise ValueError(f"no usable history for series {series_id}")
-                known = {event["episodeId"] for event in history}
+                known = _episodes_with_history(series_id, season, session)
                 missed = [ep for ep in missed if ep["id"] not in known]
                 if missed:
                     found.append({"series_id": series_id, "title": series.get("title", series_id), "season": season,
@@ -2045,39 +2051,92 @@ def find_missed_episodes(conn, all_series, session=None):
     return found
 
 
-def _repair_season(item):
-    """Switch on one season of find_missed_episodes() and search for what is
-    missing. False if Sonarr did not take it; then all is as before."""
-    series_id, season = item["series_id"], item["season"]
-    label = f"{item['title']} Season {season}"
-    missed = [ep["id"] for ep in item["missed"]]
-    ids = missed + [ep["id"] for ep in item["upcoming"]]
+def _finish_season(planned, planned_at, all_series):
+    """Switch on one planned season and search for what it misses.
+
+    True when nothing is left to do, False to try again at the next poll. Always
+    goes by what Sonarr says now, because days can lie between two tries: what
+    got a file or a history meanwhile, or is gone, is left out. Episodes that had
+    not aired when the plan was made belong to it too, also if they aired since.
+    """
+    series_id, season = planned["series"], planned["season"]
+    label = f"series {series_id} Season {season}"
     try:
+        series = next((s for s in all_series if s["id"] == series_id), None)
+        if series is None or series.get("monitored") is False:
+            log.info(f"  Nothing left to fetch for {label}: the show was removed or switched off")
+            return True
+        label = f"{series.get('title', series_id)} Season {season}"
+        episodes = sonarr_get(f"/episode?seriesId={series_id}")
+        if not isinstance(episodes, list):
+            raise ValueError("no usable episode list")
+        known = _episodes_with_history(series_id, season)
+        now, wanted, aired = datetime.now(timezone.utc), [], []
+        for ep in episodes:
+            if ep.get("seasonNumber") != season or ep.get("hasFile") is not False or ep["id"] in known:
+                continue
+            airs = _parse_jf_datetime(ep.get("airDateUtc"))
+            if ep["id"] in planned["missed"] or airs is None or airs.timestamp() > planned_at:
+                wanted.append(ep)
+                if airs and airs <= now:
+                    aired.append(ep["id"])
+        flag_on = any(s["seasonNumber"] == season and s.get("monitored") for s in series.get("seasons") or [])
+        if not aired and not flag_on:  # like any season without a missed episode: leave it alone
+            log.info(f"  Nothing left to fetch for {label}")
+            return True
         set_season_flags(series_id, {season: True})
-        set_episodes_monitored(ids, True)
+        set_episodes_monitored([ep["id"] for ep in wanted if not ep.get("monitored")], True)
+        if aired:
+            if not sonarr_post("/command", {"name": "EpisodeSearch", "episodeIds": aired}):
+                raise ValueError("Sonarr did not confirm the search")
+            log.info(f"  Triggered search for {len(aired)} missed episodes of {label}")
+        return True
     except Exception as e:
-        log.warning(f"  Could not switch on the missed episodes of {label}, trying again at the next poll: {redact(e)}")
-        # Half of it would hide the season from the next try. All of them were off before.
-        for undo in (lambda: set_episodes_monitored(ids, False), lambda: set_season_flags(series_id, {season: False})):
-            try:
-                undo()
-            except Exception as again:
-                log.error(f"  Could not undo it either, please check {label} in Sonarr: {redact(again)}")
+        log.warning(f"  Could not fetch the missed episodes of {label}: {redact(e)}")
         return False
-    try:
-        sonarr_post("/command", {"name": "EpisodeSearch", "episodeIds": missed})
-        log.info(f"  Triggered search for {len(missed)} missed episodes of {label}")
-    except Exception as e:
-        log.warning(f"  Could not search for the missed episodes of {label}, "
-                    f"please start the search in Sonarr: {redact(e)}")
-    return True
+
+
+def _finish_repair(conn, state, all_series):
+    """Work off the seasons still open in the stored plan and store what is left."""
+    still_open = []
+    for planned in state["open"]:
+        if _finish_season(planned, state["planned_at"], all_series):
+            continue
+        failed = planned["failed"] + 1
+        if failed < REPAIR_MAX_TRIES:
+            still_open.append({**planned, "failed": failed})
+            continue
+        state["given_up"] += 1
+        title = next((s.get("title") for s in all_series if s.get("id") == planned["series"]), None)
+        log.warning(f"  Giving up on the missed episodes of {title or 'a removed show'} Season {planned['season']} "
+                    f"after {failed} polls. Please switch on the season and its episodes in Sonarr and start "
+                    f"a search there")
+    state["open"] = still_open
+    state["pending"] = int(bool(still_open))
+    db.set_state(conn, REPAIR_KEY, state)
+    if still_open:
+        log.info(f"  Missed episodes: {len(still_open)} seasons are not finished, trying again at the next poll")
+    else:
+        log.info(f"  Missed episodes: {state['episodes']} in {state['seasons']} seasons; this was a one-time check")
 
 
 def repair_missed_episodes(conn):
-    """Fetch the episodes the old unlock missed, once per database."""
-    if db.get_state(conn, REPAIR_KEY) is not None:
+    """Fetch the episodes the old unlock missed, once per database.
+
+    What to do is stored before the first change, as numbers only. Half a repair
+    would hide its season from a second look (the flag is on by then), so every
+    poll finishes what is still open in the plan."""
+    state = db.get_state(conn, REPAIR_KEY)
+    if state is not None and not state.get("pending"):
         return
-    log.info("=== Looking for episodes that were announced after their season was unlocked ===")
+    if state is None:
+        log.info("=== Looking for episodes that were announced after their season was unlocked ===")
+    else:
+        log.info(f"=== Finishing the repair of missed episodes, {len(state['open'])} seasons to go ===")
+        if DRY_RUN:
+            log.info("  [DRY RUN] Would switch them on and search for what they miss")
+            return
+    planned_at = int(time.time())  # before the look: what airs in between must not fall through
     try:
         all_series = sonarr_get("/series")
     except Exception as e:
@@ -2085,6 +2144,9 @@ def repair_missed_episodes(conn):
         return
     if not isinstance(all_series, list) or not all_series:
         log.warning("Sonarr /series returned no usable list; looking for missed episodes at the next poll")
+        return
+    if state is not None:
+        _finish_repair(conn, state, all_series)
         return
     found = find_missed_episodes(conn, all_series)
     if found is None:
@@ -2114,9 +2176,11 @@ def repair_missed_episodes(conn):
                       f"episodes in Sonarr and start a search there.")
         return
 
-    if all([_repair_season(item) for item in found]):
-        db.set_state(conn, REPAIR_KEY, {**counts, "repaired": 1})
-        log.info(f"  Missed episodes: {counts['episodes']} in {counts['seasons']} seasons; this was a one-time check")
+    state = {**counts, "planned_at": planned_at, "given_up": 0, "pending": int(bool(found)),
+             "open": [{"series": item["series_id"], "season": item["season"],
+                       "missed": [ep["id"] for ep in item["missed"]], "failed": 0} for item in found]}
+    db.set_state(conn, REPAIR_KEY, state)
+    _finish_repair(conn, state, all_series)
 
 
 # ============================================================

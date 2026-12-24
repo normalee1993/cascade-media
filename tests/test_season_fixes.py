@@ -910,6 +910,15 @@ class InProgressBoostTests(BoostCase):
         self.boost()
         self.assertEqual(self.states(), {"nzo-paused": ("High", "Queued")})
 
+    def test_a_paused_job_is_never_noted_as_done(self):
+        for label in ("Normal", "High", "Force"):
+            with self.subTest(label):
+                self.world.sab.clear()
+                self.sonarr.queue.clear()
+                self.job(2, "nzo-paused", label, "Paused")
+                self.boost()
+                self.assertEqual((self.world.writes, self.marked()), ([], set()))
+
     def test_a_job_on_page_three_is_found(self):
         self.sonarr.filler(450)
         self.job(2, "nzo-late")
@@ -972,6 +981,22 @@ class FavoritesPriorityTests(SeasonCase):
         self.world.sab[0]["status"] = "Queued"
         self.assertEqual(self.apply(), "set")
         self.assertEqual(self.world.job("nzo-film"), ("High", "Queued"))
+
+    def test_a_paused_job_is_never_noted_as_done(self):
+        for setting in ("high", "low"):
+            for label in ("Low", "Normal", "High", "Force"):
+                with self.subTest(setting=setting, label=label), \
+                        patch.object(favorites, "FAVORITES_SAB_PRIORITY", setting):
+                    self.world.sab.clear()
+                    self.world.slot("nzo-film", label, "Paused")
+                    self.assertEqual(self.apply(), "pending")
+        self.assertEqual(self.world.writes, [])
+
+    def test_low_still_lowers(self):
+        self.world.slot("nzo-film")
+        with patch.object(favorites, "FAVORITES_SAB_PRIORITY", "low"):
+            self.assertEqual(self.apply(), "set")
+        self.assertEqual(self.world.job("nzo-film"), ("Low", "Queued"))
 
     def test_a_job_on_a_later_page_is_found(self):
         self.world.radarr_queue[:0] = [{"id": 100 + n, "movieId": 9000 + n, "downloadId": f"other-{n}"}
@@ -1355,6 +1380,140 @@ class RepairOnceTests(RepairCase):
 
     def test_the_search_fails(self):
         self.failed_write("POST", "/command")
+
+    def plan(self):
+        return json.loads(self.remembered()[0])
+
+    def half_done(self, method="POST", path="/command", **show):
+        """One poll that could not finish. The next one has a plan to work off."""
+        self.running_season(**show)
+        with self.world.broken(method, path, Answer(500, {})):
+            self.repair()
+        self.assertEqual(self.plan()["pending"], 1)
+        self.world.calls.clear()
+        self.sonarr.searched.clear()
+
+    def test_the_plan_is_stored_before_the_first_change(self):
+        self.running_season()
+        seen = []
+
+        def look(call):
+            if self.world.changes(call):
+                with contextlib.closing(db.connect()) as other:
+                    seen.append(db.get_state(other, REPAIR_KEY))
+        self.world.after = look
+        self.repair()
+        ids = [self.sonarr.id_of(1, 2, n) for n in (4, 5)]
+        self.assertEqual(len(seen), 3)
+        for plan in seen:
+            self.assertEqual(plan["pending"], 1)
+            self.assertEqual(plan["open"], [{"series": 1, "season": 2, "missed": ids, "failed": 0}])
+        self.assertEqual((self.plan()["pending"], self.plan()["open"]), (0, []))
+
+    def test_only_the_season_that_failed_is_done_again(self):
+        self.running_season(1)
+        self.running_season(2, "Sample Series")
+        with self.world.broken("POST", "/seasonpass", Answer(400, {}), times=1):
+            self.repair()
+        self.assert_repaired(2)
+        self.assertEqual((self.sonarr.flags(1)[2], self.sonarr.on(1, 2)), (False, {1, 2}))
+        self.repair()
+        self.assert_repaired(1)
+        self.assertEqual(len(self.sonarr.commands), 2, "one search per season")
+        self.world.calls.clear()
+        self.repair()
+        self.assertEqual(self.world.calls, [])
+
+    def test_what_came_or_went_since_is_left_out(self):
+        self.half_done("PUT", "/episode/monitor", missed=(4, 5, 8, 9))
+        self.sonarr.episodes[self.sonarr.id_of(1, 2, 4)]["hasFile"] = True
+        self.sonarr.remember(1, 2, 5, "grabbed", "episodeFileDeleted")
+        del self.sonarr.episodes[self.sonarr.id_of(1, 2, 8)]
+        self.repair()
+        self.assertEqual((self.sonarr.flags(1)[2], self.sonarr.on(1, 2)), (True, {1, 2, 6, 7, 9}))
+        self.assertEqual(self.sonarr.commands[-1]["episodeIds"], [self.sonarr.id_of(1, 2, 9)])
+        self.assertEqual(self.plan()["pending"], 0)
+
+    def test_an_episode_that_aired_since_is_fetched_too(self):
+        """It was only "upcoming" in the plan, and nobody looks a second time."""
+        self.half_done("POST", "/seasonpass")
+        plan = self.plan()
+        db.set_state(self.conn, REPAIR_KEY, {**plan, "planned_at": plan["planned_at"] - 2 * 86400})
+        self.sonarr.episodes[self.sonarr.id_of(1, 2, 6)]["airDateUtc"] = air(-1)
+        self.repair()
+        self.assert_repaired(missed=(4, 5, 6), upcoming=(7,))
+
+    def test_a_season_with_nothing_left_is_not_touched(self):
+        self.half_done("POST", "/seasonpass")
+        for number in (4, 5):
+            self.sonarr.remember(1, 2, number, "grabbed", "downloadFolderImported", "episodeFileDeleted")
+        self.repair()
+        self.assert_untouched()
+        self.assertEqual(self.plan()["pending"], 0)
+
+    def test_a_show_that_was_removed_or_switched_off_since(self):
+        for gone in (True, False):
+            with self.subTest(gone=gone):
+                with self.conn:
+                    self.conn.execute("DELETE FROM app_state")
+                    self.conn.execute("DELETE FROM unlocked_seasons")
+                self.sonarr.episodes.clear()
+                self.half_done()
+                self.sonarr.add(2, "Sample Series", {})
+                if gone:
+                    del self.sonarr.series[1]
+                else:
+                    self.sonarr.series[1]["monitored"] = False
+                self.repair()
+                self.assert_untouched()
+                self.assertEqual(self.plan()["pending"], 0)
+
+    def test_a_failed_read_at_a_later_poll_changes_nothing(self):
+        self.half_done("POST", "/seasonpass")
+        for path in ("/series", "/episode", "/history/series"):
+            for bad in BAD_ANSWERS:
+                with self.subTest(path=path, bad=bad):
+                    db.set_state(self.conn, REPAIR_KEY, {**self.plan(), "open": [
+                        {**self.plan()["open"][0], "failed": 0}]})
+                    with self.world.broken("GET", path, bad) as rule:
+                        self.repair()
+                    self.assertGreater(rule["used"], 0)
+                    self.assert_untouched()
+                    self.assertEqual(self.plan()["pending"], 1)
+        self.repair()
+        self.assert_repaired()
+
+    def test_it_gives_up_on_a_season_after_ten_failed_polls(self):
+        self.running_season()
+        with self.world.broken("POST", "/command", Answer(400, {})):
+            for _ in range(9):
+                self.repair()
+            self.assertEqual((self.plan()["pending"], self.plan()["open"][0]["failed"]), (1, 9))
+            self.assertNotIn("Giving up", self.log)
+            self.repair()
+        self.assertRegex(self.log, "Giving up on the missed episodes of Example Show Season 2")
+        self.assertEqual((self.plan()["pending"], self.plan()["given_up"]), (0, 1))
+        self.world.calls.clear()
+        self.repair()
+        self.assertEqual(self.world.calls, [])
+
+    def test_polls_without_any_answer_from_sonarr_do_not_use_up_the_tries(self):
+        self.half_done()
+        with self.world.broken("GET", "/series", DOWN):
+            for _ in range(12):
+                self.repair()
+        self.repair()
+        self.assert_repaired()
+
+    def test_dry_run_leaves_an_open_plan_alone(self):
+        self.half_done()
+        before = self.dump()
+        with self.dry():
+            self.repair()
+        self.assert_untouched()
+        self.assertEqual(self.dump(), before)
+        self.repair()
+        self.assert_repaired()
 
     def test_dry_run_only_lists(self):
         self.running_season()
