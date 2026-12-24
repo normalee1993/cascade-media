@@ -733,7 +733,7 @@ def _write_new_name(p):
         if p.names[kind] and p.library.get(kind) is not None and not bare(kind):
             p.names = {**p.names, kind: []}
             log.info(f"Keep: every kept {OLD_KIND[kind]} carries the tag '{favorites.FAVORITES_TAG}' now")
-    if not any(p.names[kind] for kind in APPS):
+    if not any(p.names[kind] and getattr(ma, f"{app.upper()}_URL") for kind, (app, _, _) in APPS.items()):
         alerts.resolve(p.conn, "keep-rename")
     _set_state(p.conn, TAG_KEY, p.names)
 

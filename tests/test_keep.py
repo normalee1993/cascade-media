@@ -1691,6 +1691,23 @@ class NewNameTests(KeepCase):
         self.loop(16)
         self.assertEqual(self.marks(1002), {"favorites", "loved"})
 
+    def test_a_second_new_name_that_fails_is_said_again(self):
+        """Also where Sonarr is not set up at all."""
+        self.home.film(1001, BOT)
+        self.home.heart(ANNA, 1001)
+        with patch.object(ma, "SONARR_URL", ""):
+            self.switch_on()
+            for count, name in enumerate(("loved", "favorites", "loved"), 1):
+                self.home.radarr.by_ext(1001)["tags"] = [
+                    tag for tag in self.home.radarr.by_ext(1001)["tags"] if tag != self.home.radarr.tag_id(name)]
+                self.rename(name)
+                self.home.before = lambda call: Answer(500, {}) if call.method == "PUT" else None
+                self.loop(20, tolerate=True)
+                self.assertEqual(len(self.alerts), count, self.alerts)
+                self.home.before = None
+                self.loop(20)
+                self.assertIn(name, self.marks(1001))
+
     def test_a_service_that_is_not_set_up_at_the_moment(self):
         """Its titles get the new name when it is back, and no removal by hand is read into it."""
         self.home.film(1001, BOT)
@@ -1855,26 +1872,68 @@ class WhoseTagTests(KeepCase):
         self.assertKept(5001)
 
     def test_ours_also_after_a_long_break_of_the_service(self):
-        self.others(1002, 1003)
+        for service, ext in (("sonarr", 5001), ("radarr", 1001)):
+            with self.subTest(service):
+                self.move_in()
+                self.others(1002, 1003)
+                self.home.show(5001, BOT)
+                self.home.film(1001, BOT, profile=BEST)
+                self.switch_on()
+                written = []
+
+                def gone(call):
+                    if call.service == service and written:
+                        return DOWN
+                    if call.service == service and call.method == "PUT":
+                        written.append(call)
+
+                self.home.before = gone
+                self.home.heart(ANNA, ext)
+                self.loop(150, tolerate=True)
+                self.home.before = None
+                self.loop(20)
+                self.assertKept(ext)
+                self.home.unheart(ANNA, ext)
+                self.loop(90)
+                self.assertEqual(self.marks(ext), set())
+
+    def refused_once(self):
+        """Anna's heart on a film and a show, whose tags could not be written; Ben's things are fine."""
+        self.others(1002, 1003, 1004)
         self.home.show(5001, BOT)
+        self.home.film(1001, BOT, profile=BEST)
         self.switch_on()
-        written = []
-
-        def gone(call):
-            if call.service == "sonarr" and written:
-                return DOWN
-            if call.service == "sonarr" and call.method == "PUT":
-                written.append(call)
-
-        self.home.before = gone
+        self.home.before = lambda call: Answer(500, {}) if call.method == "PUT" else None
         self.home.heart(ANNA, 5001)
-        self.loop(150, tolerate=True)
+        self.home.heart(ANNA, 1001)
+        self.loop(2, tolerate=True)
         self.home.before = None
-        self.loop(20)
-        self.assertKept(5001)
-        self.home.unheart(ANNA, 5001)
-        self.loop(90)
-        self.assertEqual(self.marks(5001), set())
+        self.assertEqual(favorites.writing_tags(self.conn), {("series", 5001), ("movie", 1001)})
+
+    def test_a_title_that_left_and_comes_back_with_a_tag_by_hand(self):
+        self.refused_once()
+        parked = {}
+        for arr, ext in ((self.home.sonarr, 5001), (self.home.radarr, 1001)):
+            parked[ext] = arr.by_ext(ext)
+            arr.titles = {number: title for number, title in arr.titles.items() if title is not parked[ext]}
+        self.loop(150, minutes=20)
+        for arr, ext in ((self.home.sonarr, 5001), (self.home.radarr, 1001)):
+            arr.titles[parked[ext]["id"] + 500] = {**parked[ext], "id": parked[ext]["id"] + 500}
+            self.home.tag(ext, "favorites")
+        self.loop(40)
+        for ext in (5001, 1001):
+            self.home.unheart(ANNA, ext)
+            self.loop(90)
+            self.assertKept(ext)
+
+    def test_a_dry_pass_writes_no_note(self):
+        self.set(KEEP_MODE="off")
+        self.refused_once()
+        self.set(FAVORITES_DRY_RUN="true")
+        self.restart()
+        before = list(self.conn.iterdump())
+        self.loop(5)
+        self.assertEqual(list(self.conn.iterdump()), before)
 
     def test_a_crash_right_after_our_tag_came_off(self):
         self.others(1002, 1003)

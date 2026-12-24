@@ -512,12 +512,15 @@ def process_movie(conn, tmdb_id, info, refs, dry, session=None):
     info["why"] replaces "hearted by <user>" in the log (keep.py: a star)."""
     user = info.get("user", "?")
     why = safe_log(info.get("why") or f"hearted by {user}")
-    _still_writing_tag(conn, "movie", tmdb_id)
+    if not dry:
+        _still_writing_tag(conn, "movie", tmdb_id)
     found = ma.radarr_get(f"/movie?tmdbId={int(tmdb_id)}", session=session)
     movie = found[0] if isinstance(found, list) and found else None
     if not movie:
         log.info(f"Favorites: '{safe_log(info.get('title', '?'))}' (TMDB {tmdb_id}, "
                  f"{why}) is not in Radarr; skipping")
+        if found == [] and not dry:  # it left, and our tag with it
+            _forget_writing_tag(conn, "movie", tmdb_id)
         return "unmatched"
 
     movie_id = movie["id"]
@@ -734,12 +737,15 @@ def process_series(conn, tvdb_id, info, dry, session=None):
     'would_tag' or raises. Quality profile, monitoring and searches are untouched."""
     user = info.get("user", "?")
     why = safe_log(info.get("why") or f"hearted by {user}")
-    _still_writing_tag(conn, "series", tvdb_id)
+    if not dry:
+        _still_writing_tag(conn, "series", tvdb_id)
     found = ma.sonarr_get(f"/series?tvdbId={int(tvdb_id)}", session=session)
     show = found[0] if isinstance(found, list) and found else None
     if not show:
         log.info(f"Favorites: '{safe_log(info.get('title', '?'))}' (TVDB {tvdb_id}, "
                  f"{why}) is not in Sonarr; skipping")
+        if found == [] and not dry:  # it left, and our tag with it
+            _forget_writing_tag(conn, "series", tvdb_id)
         return "unmatched"
     label = safe_log(show.get("title", info.get("title", "?")))
     if dry:
@@ -832,6 +838,8 @@ def _run_pass(conn, summary, dry, session, stop_event):
             if _out_of_time(e):
                 raise
             refs, problem = None, f"could not read Radarr's quality profiles: {redact(e)}"
+            for tmdb_id in () if dry else new_movies:  # Radarr is away, and process_movie() is not reached
+                _still_writing_tag(conn, "movie", tmdb_id)
         if refs is None:
             _warn_every("profiles", f"Favorites: {problem}; no movie was changed", level=logging.ERROR)
             _alert("profiles", "Favorites job cannot run",
