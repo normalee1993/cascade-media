@@ -13,7 +13,7 @@
   <WebUI>http://[IP]:[PORT:9292]/</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/normalee1993/cascade-media/main/templates/cascade-media.xml</TemplateURL>
   <Icon>https://cdn.jsdelivr.net/gh/normalee1993/cascade-media@main/logo.png</Icon>
-  <ExtraParams>--read-only --tmpfs /tmp:size=16m --cap-drop=ALL --security-opt=no-new-privileges:true</ExtraParams>
+  <ExtraParams>--stop-timeout=30 --read-only --tmpfs /tmp:size=16m --cap-drop=ALL --security-opt=no-new-privileges:true</ExtraParams>
   <PostArgs/>
   <CPUset/>
   <DateInstalled/>
@@ -108,11 +108,11 @@
   <!-- TRAKT DISCOVERY — CORE                                          -->
   <!-- ═══════════════════════════════════════════════════════════════ -->
 
-  <Config Name="Trakt Client ID" Target="TRAKT_CLIENT_ID" Default="" Mode="" Description="Trakt API client ID. Create a free app at https://trakt.tv/oauth/applications — set Redirect URI to urn:ietf:wg:oauth:2.0:oob and leave checkin/scrobble unchecked." Type="Variable" Display="always" Required="false" Mask="true"></Config>
+  <Config Name="Trakt Client ID" Target="TRAKT_CLIENT_ID" Default="" Mode="" Description="Trakt API client ID. Create a free app at https://developer.trakt.tv/apps — set Redirect URI to urn:ietf:wg:oauth:2.0:oob and leave checkin/scrobble unchecked." Type="Variable" Display="always" Required="false" Mask="true"></Config>
 
-  <Config Name="Trakt Client Secret" Target="TRAKT_CLIENT_SECRET" Default="" Mode="" Description="Trakt API client secret from your app at https://trakt.tv/oauth/applications." Type="Variable" Display="always" Required="false" Mask="true"></Config>
+  <Config Name="Trakt Client Secret" Target="TRAKT_CLIENT_SECRET" Default="" Mode="" Description="Trakt API client secret from your app at https://developer.trakt.tv/apps. Only if your app has one." Type="Variable" Display="always" Required="false" Mask="true"></Config>
 
-  <Config Name="Trakt Discovery Enabled" Target="TRAKT_DISCOVERY_ENABLED" Default="false" Mode="" Description="Enable automated daily Trakt content discovery. Requires Trakt Client ID and Secret. After first start, press Connect Trakt in the web GUI, or run: docker exec cascade-media python -u /app/trakt_discovery.py auth" Type="Variable" Display="always" Required="false" Mask="false">false</Config>
+  <Config Name="Trakt Discovery Enabled" Target="TRAKT_DISCOVERY_ENABLED" Default="false" Mode="" Description="Enable automated daily Trakt content discovery. Requires a Trakt Client ID. After first start, press Connect Trakt in the web GUI, or run: docker exec cascade-media python -u /app/trakt_discovery.py auth" Type="Variable" Display="always" Required="false" Mask="false">false</Config>
 
   <Config Name="Trakt Discovery Time" Target="TRAKT_DISCOVERY_TIME" Default="00:00" Mode="" Description="Time of day to run discovery in HH:MM 24-hour format, interpreted in TRAKT_DISCOVERY_TZ timezone." Type="Variable" Display="always" Required="false" Mask="false">00:00</Config>
 

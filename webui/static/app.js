@@ -245,12 +245,13 @@ function traktNeedsAttention() {
   if (!state.trakt || !state.config) return false;
   const enabled = allFields().find((f) => f.key === "TRAKT_DISCOVERY_ENABLED");
   const on = enabled && (enabled.value || enabled.default).toLowerCase() === "true";
-  return on && TRAKT_BAD.includes(state.trakt.state) && !state.trakt.pending;
+  return on && (TRAKT_BAD.includes(state.trakt.state) || state.trakt.needs_reconnect) && !state.trakt.pending;
 }
 
 function paintTrakt() {
   const t = state.trakt;
-  if (!t) { traktPanel.replaceChildren(h("div", { class: "trakt-head" }, h("h2", {}, "Trakt account"), h("span", { class: "pill" }, "Checking…"))); return; }
+  const notice = h("p", { class: "trakt-notice" }, "Cascade Media uses Trakt but is not endorsed or certified by Trakt");
+  if (!t) { traktPanel.replaceChildren(h("div", { class: "trakt-head" }, h("h2", {}, "Trakt account"), h("span", { class: "pill" }, "Checking…")), notice); return; }
   const parts = [];
   const pill = (cls, text) => h("span", { class: "pill " + cls }, text);
   const head = (p) => h("div", { class: "trakt-head" }, h("h2", {}, "Trakt account"), p);
@@ -269,12 +270,14 @@ function paintTrakt() {
       h("div", { class: "trakt-actions" }, h("button", { type: "button", class: "btn", onclick: traktCancel }, "Cancel")));
   } else if (t.state === "unconfigured") {
     parts.push(head(pill("", "Not set up")),
-      h("p", {}, "Create an app at trakt.tv/oauth/applications (use urn:ietf:wg:oauth:2.0:oob as the redirect URI), then enter its client ID and client secret below and save. A Connect button appears here once they're saved."));
+      h("p", {}, "Create an app at developer.trakt.tv/apps (use urn:ietf:wg:oauth:2.0:oob as the redirect URI), then enter its client ID below and save. The client secret is needed only if your app has one. A Connect button appears here once the client ID is saved."));
   } else if (t.state === "connected") {
-    const days = t.days_left;
-    parts.push(head(pill("ok", "Connected")),
-      h("p", {}, "The sign-in renews itself automatically. The current token is good for " +
-        (days >= 1 ? `${days} more day${days === 1 ? "" : "s"}` : "less than a day") + "."),
+    const days = t.days_left, left = days >= 1 ? `${days} more day${days === 1 ? "" : "s"}` : "less than a day";
+    if (t.needs_reconnect) parts.push(head(pill("bad", "Reconnect needed")),
+      h("p", {}, `Trakt no longer renews this sign-in. It still works for ${left}; press Reconnect before then.`),
+      h("div", { class: "trakt-actions" }, connectBtn("Reconnect Trakt", true)));
+    else parts.push(head(pill("ok", "Connected")),
+      h("p", {}, `The sign-in renews itself automatically. The current token is good for ${left}.`),
       h("div", { class: "trakt-actions" }, connectBtn("Reconnect", false)));
   } else {
     const text = {
@@ -287,7 +290,7 @@ function paintTrakt() {
   }
   if (traktError) parts.push(h("p", { class: "msg-err", role: "alert" }, traktError));
   else if (t.result && !t.pending) parts.push(h("p", { class: t.result.ok ? "msg-ok" : "msg-err" }, t.result.message));
-  traktPanel.replaceChildren(...parts);
+  traktPanel.replaceChildren(...parts, notice);
 }
 
 function traktUpdate(data) {

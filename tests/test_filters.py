@@ -20,8 +20,11 @@ import requests
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import alerts
+import db
 import media_automation
 import scheduler
+import trakt_client
 import trakt_discovery
 
 
@@ -133,39 +136,35 @@ class WatchedHistorySafetyNetTests(unittest.TestCase):
         self.assertEqual(watched["movie"], {200})
 
 
-class MissingTokensAlertTests(unittest.TestCase):
-    """PR #3, 2026-05-16: get_valid_token must fire the alert webhook when tokens
-    are missing entirely — not just on refresh failure. Closed the alert gap that
-    caused 2 days of silent zero-discovery on 2026-05-15..16."""
+class _SignInCase(unittest.TestCase):
+    """A real database with (or without) a stored Trakt sign-in. Alerts are
+    counted where they leave: alerts.deliver()."""
 
     def setUp(self):
         trakt_discovery._token_cache.clear()
+        self.addCleanup(trakt_discovery._token_cache.clear)
+        alerts._memory.clear()
+        self.addCleanup(alerts._memory.clear)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for patcher in (patch.dict(os.environ, {"DB_PATH": os.path.join(folder.name, "test.db"),
+                                                "TRAKT_CLIENT_ID": "cid", "TRAKT_CLIENT_SECRET": "csecret"}),
+                        patch.object(trakt_client.time, "sleep")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = patch.object(alerts, "deliver", return_value={"webhook": (True, 200), "email": None})
+        self.deliver = patcher.start()
+        self.addCleanup(patcher.stop)
+        self.conn = db.connect()
+        self.addCleanup(self.conn.close)
 
-    def test_missing_tokens_fires_alert_once_per_run(self):
-        """Empty trakt_tokens table → alert webhook fires once. Subsequent calls in
-        the same run must NOT spam (missing_alert_fired guard)."""
-        with patch.object(trakt_discovery, "load_tokens", return_value=None), \
-             patch.object(trakt_discovery, "_send_alert_webhook") as mock_alert:
-            first = trakt_discovery.get_valid_token(conn=None)
-            second = trakt_discovery.get_valid_token(conn=None)
-        self.assertIsNone(first)
-        self.assertIsNone(second)
-        mock_alert.assert_called_once()
-
-
-class RefreshTokenPersistenceTests(unittest.TestCase):
-    """2026-05-22 incident: refresh_access_token's try/except only caught
-    RequestException. When save_tokens raised OperationalError (readonly DB),
-    the exception propagated silently — Trakt had already rotated the
-    refresh_token server-side, so the new token was lost and the next refresh
-    on 05-23 hit a 400 Bad Request with the stale refresh_token."""
-
-    def setUp(self):
-        trakt_discovery._token_cache.clear()
+    def sign_in(self, days):
+        trakt_client.save_tokens(self.conn, {"access_token": "old-access", "refresh_token": "old-refresh",
+                                             "expires_in": int(days * 86400)})
 
     def _fake_response(self):
         r = MagicMock()
-        r.raise_for_status = MagicMock()
+        r.status_code = 200
         r.json.return_value = {
             "access_token": "new-access",
             "refresh_token": "new-refresh",
@@ -173,75 +172,91 @@ class RefreshTokenPersistenceTests(unittest.TestCase):
         }
         return r
 
+    def _refresh(self):
+        return trakt_discovery.refresh_access_token(self.conn, refresh_token="old-refresh")
+
+
+class MissingTokensAlertTests(_SignInCase):
+    """PR #3, 2026-05-16: get_valid_token must fire the alert webhook when tokens
+    are missing entirely — not just on refresh failure. Closed the alert gap that
+    caused 2 days of silent zero-discovery on 2026-05-15..16."""
+
+    def test_missing_tokens_fires_alert_once_per_run(self):
+        """Empty trakt_tokens table → one alert. Subsequent calls must NOT spam."""
+        self.assertIsNone(trakt_discovery.get_valid_token(self.conn))
+        self.assertIsNone(trakt_discovery.get_valid_token(self.conn))
+        self.deliver.assert_called_once()
+
+
+class RefreshTokenPersistenceTests(_SignInCase):
+    """2026-05-22 incident: refresh_access_token's try/except only caught
+    RequestException. When save_tokens raised OperationalError (readonly DB),
+    the exception propagated silently — Trakt had already rotated the
+    refresh_token server-side, so the new token was lost and the next refresh
+    on 05-23 hit a 400 Bad Request with the stale refresh_token."""
+
+    def setUp(self):
+        super().setUp()
+        self.sign_in(days=2)
+
     def test_save_failure_returns_none_and_alerts(self):
         """HTTP refresh succeeds, save_tokens raises OperationalError → must
         return None AND fire alert. Without this, the caller treats the in-memory
         access_token as good for the rest of the run while Trakt has invalidated
         the refresh_token server-side."""
-        with patch.object(trakt_discovery.requests, "post", return_value=self._fake_response()), \
-             patch.object(trakt_discovery, "save_tokens",
-                          side_effect=sqlite3.OperationalError("attempt to write a readonly database")), \
-             patch.object(trakt_discovery, "_send_alert_webhook") as mock_alert:
-            result = trakt_discovery.refresh_access_token(conn=None, refresh_token="old-refresh")
+        with patch.object(trakt_client.requests, "post", return_value=self._fake_response()) as post, \
+             patch.object(trakt_client, "save_tokens",
+                          side_effect=sqlite3.OperationalError("attempt to write a readonly database")) as save:
+            result = self._refresh()
         self.assertIsNone(result)
-        mock_alert.assert_called_once()
+        post.assert_called_once()
+        self.assertEqual(save.call_count, 3)
+        self.deliver.assert_called_once()
         # Subject distinguishes persistence failure from HTTP failure
-        self.assertEqual(mock_alert.call_args.kwargs.get("subject"), "Token persistence failure")
+        self.assertEqual(self.deliver.call_args.args[0], "Token persistence failure")
 
     def test_http_failure_returns_none_and_alerts(self):
-        """RequestException path still works — covered for regression."""
-        with patch.object(trakt_discovery.requests, "post",
-                          side_effect=requests.exceptions.RequestException("400 Bad Request")), \
-             patch.object(trakt_discovery, "_send_alert_webhook") as mock_alert:
-            result = trakt_discovery.refresh_access_token(conn=None, refresh_token="stale-refresh")
+        """A refusal by Trakt is told to the user — covered for regression."""
+        answer = MagicMock(status_code=400)
+        answer.json.return_value = {"error": "invalid_grant"}
+        with patch.object(trakt_client.requests, "post", return_value=answer):
+            result = self._refresh()
         self.assertIsNone(result)
-        mock_alert.assert_called_once()
+        self.deliver.assert_called_once()
 
     def test_successful_refresh_returns_access_token(self):
         """Happy path — HTTP succeeds, save succeeds, returns access_token, no alert."""
-        with patch.object(trakt_discovery.requests, "post", return_value=self._fake_response()), \
-             patch.object(trakt_discovery, "save_tokens") as mock_save, \
-             patch.object(trakt_discovery, "_send_alert_webhook") as mock_alert:
-            result = trakt_discovery.refresh_access_token(conn=None, refresh_token="old-refresh")
+        with patch.object(trakt_client.requests, "post", return_value=self._fake_response()):
+            result = self._refresh()
         self.assertEqual(result, "new-access")
-        mock_save.assert_called_once()
-        mock_alert.assert_not_called()
+        self.assertEqual(trakt_discovery.load_tokens(self.conn)["refresh_token"], "new-refresh")
+        self.deliver.assert_not_called()
 
 
-class AlertDedupTests(unittest.TestCase):
+class AlertDedupTests(_SignInCase):
     """2026-05-24 incident: 8+ duplicate alert emails in 25 seconds. Both
     fetch_watched_ids(shows) and fetch_watched_ids(movies) independently call
     get_valid_token, and refresh failures inside each path fired alerts directly
-    (no dedup). _send_alert_once mirrors the missing_alert_fired guard."""
-
-    def setUp(self):
-        trakt_discovery._token_cache.clear()
+    (no dedup). alerts.notify() remembers what was sent, also across processes."""
 
     def test_refresh_failure_alerts_once_across_multiple_calls(self):
-        """Same process, multiple refresh attempts with HTTP failure → 1 alert."""
-        with patch.object(trakt_discovery.requests, "post",
-                          side_effect=requests.exceptions.RequestException("400")), \
-             patch.object(trakt_discovery, "_send_alert_webhook") as mock_alert:
-            trakt_discovery.refresh_access_token(conn=None, refresh_token="x")
-            trakt_discovery.refresh_access_token(conn=None, refresh_token="x")
-            trakt_discovery.refresh_access_token(conn=None, refresh_token="x")
-        mock_alert.assert_called_once()
+        """Same process, multiple refresh attempts with HTTP failure → 1 alert, 1 request."""
+        self.sign_in(days=2)
+        with patch.object(trakt_client.requests, "post", return_value=MagicMock(status_code=404)) as post:
+            self._refresh()
+            self._refresh()
+            self._refresh()
+        self.deliver.assert_called_once()
+        post.assert_called_once()
 
     def test_expired_alert_fires_once_per_run(self):
         """get_valid_token with expired token + failing refresh fires expired
         alert at most once per process."""
-        # Token expired yesterday
-        expired_iso = (trakt_discovery.datetime.now(trakt_discovery.timezone.utc)
-                       - trakt_discovery.timedelta(days=1)).isoformat()
-        fake_tokens = {"access_token": "old", "refresh_token": "old-r", "expires_at": expired_iso}
-        with patch.object(trakt_discovery, "load_tokens", return_value=fake_tokens), \
-             patch.object(trakt_discovery, "refresh_access_token", return_value=None), \
-             patch.object(trakt_discovery, "_send_alert_webhook") as mock_alert:
-            trakt_discovery.get_valid_token(conn=None)
-            trakt_discovery._token_cache.pop("token", None)  # force re-check
-            trakt_discovery._token_cache.pop("cached_at", None)
-            trakt_discovery.get_valid_token(conn=None)
-        mock_alert.assert_called_once()
+        self.sign_in(days=-1)
+        with patch.object(trakt_client.requests, "post", side_effect=requests.exceptions.ConnectTimeout()):
+            self.assertIsNone(trakt_discovery.get_valid_token(self.conn))
+            self.assertIsNone(trakt_discovery.get_valid_token(self.conn))
+        self.deliver.assert_called_once()
 
 
 class DbWritabilityProbeTests(unittest.TestCase):

@@ -63,7 +63,8 @@ class SourceTests(unittest.TestCase):
         self.assertNever("media_automation.py", "scheduler", "favorites", "trakt_discovery")
 
     def test_the_scheduler_process_never_loads_discovery(self):
-        files = ["scheduler.py", "favorites.py", "alerts.py", "db.py", "settings.py", "media_automation.py"]
+        files = ["scheduler.py", "favorites.py", "alerts.py", "db.py", "settings.py", "media_automation.py",
+                 "trakt_client.py"]
         files += [os.path.relpath(p, ROOT) for p in glob.glob(os.path.join(ROOT, "webui", "*.py"))]
         for path in files:
             self.assertNever(path, "trakt_discovery")
@@ -80,7 +81,8 @@ class SourceTests(unittest.TestCase):
 
     def test_the_shared_modules_stay_small(self):
         for path, allowed in (("db.py", {"security_utils"}), ("settings.py", {"webui"}), ("version.py", set()),
-                              ("security_utils.py", set())):
+                              ("security_utils.py", set()),
+                              ("trakt_client.py", {"db", "alerts", "version", "security_utils"})):
             self.assertLessEqual({m.split(".")[0] for m in imports(path)} & OURS, allowed, path)
 
     def test_ops_needs_nothing_to_be_installed(self):
@@ -97,7 +99,7 @@ class ProcessTests(unittest.TestCase):
 
     def test_importing_does_not_touch_the_data_folder(self):
         """DB_PATH points to a folder that can not be made; an import must not care."""
-        for module in ("db", "settings", "alerts", "ops", "version"):
+        for module in ("db", "settings", "alerts", "ops", "version", "trakt_client"):
             self.assertIn(module, loaded(f"import {module}"))
 
 

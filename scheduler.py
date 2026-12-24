@@ -40,6 +40,7 @@ import favorites
 import alerts
 import db
 import settings
+import trakt_client
 
 logging.basicConfig(
     level=logging.INFO,
@@ -1040,6 +1041,14 @@ def main():
         webhook_server.shutdown()  # unblocks serve_forever() in the webhook thread
     # cancel_futures discards pending webhook tasks; running ones complete or die on SIGKILL
     webhook_executor.shutdown(wait=False, cancel_futures=True)
+    # When this process ends, the kernel kills everything else in the container
+    # at once. A Trakt renewal that is on its way would lose the sign-in, so wait
+    # until it is saved (well inside the 30 s that Docker gives a stop).
+    try:
+        with db.lock(trakt_client.LOCK, wait=25):
+            pass
+    except OSError as e:
+        log.warning(f"Could not check for a running Trakt renewal: {e}")
     log.info("Shutdown complete")
 
 
