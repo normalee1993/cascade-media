@@ -165,11 +165,21 @@ def job_start(conn, job, subject="", dry_run=False):
                             (job, subject, iso(), int(bool(dry_run)))).lastrowid
 
 
+def job_note(conn, run_id, **detail):
+    """Add facts to a run's `detail`; keys already there stay unless given again.
+    The child of a run and the scheduler that started it both write here."""
+    with conn:
+        conn.execute("UPDATE job_runs SET detail = json_patch(COALESCE(detail, '{}'), ?) WHERE id = ?",
+                     (json.dumps(detail), run_id))
+
+
 def job_end(conn, run_id, ok, **detail):
     """Note how it ended. `detail`: numbers and short reasons, never titles."""
+    if detail:
+        job_note(conn, run_id, **detail)
     with conn:
-        conn.execute("UPDATE job_runs SET finished_at = ?, ok = ?, detail = ? WHERE id = ?",
-                     (iso(), int(bool(ok)), json.dumps(detail) if detail else None, run_id))
+        conn.execute("UPDATE job_runs SET finished_at = ?, ok = ? WHERE id = ?",
+                     (iso(), int(bool(ok)), run_id))
 
 
 # ---- one at a time, across processes ---------------------------------------
