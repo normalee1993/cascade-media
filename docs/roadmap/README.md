@@ -1,18 +1,38 @@
 # Roadmap handoff files
 
-Self-contained execution specs for the post-v1.6.1 backlog. Each file repeats the shared conventions so it can be handed to a fresh chat session on its own. Build order is top to bottom; **one phase fully implemented + tested + tagged before the next.**
+Self-contained specs, one per release, so each can be handed to a fresh session on its own. Repo, test and release rules are in [_shared-conventions.md](_shared-conventions.md). What each finished release changed is in [CHANGELOG.md](../../CHANGELOG.md).
 
-**Tier 1 shipped together as PR #20 → v1.7.0 (2026-06-18).** Phases 1 and 2 were built in parallel and released under one version, so the remaining phases are renumbered below (each its own tag).
+## The 13 releases of the current plan
 
-| Order | File | Item | Tier | Tag | Status |
-|---|---|---|---|---|---|
-| 0 | [task-1-changelog.md](task-1-changelog.md) | Backfill CHANGELOG v1.5.0–v1.6.1 | — | (docs) | ✅ done |
-| 1 | [phase-1-inprogress-boost.md](phase-1-inprogress-boost.md) | In-progress weekly priority boost | 1a | v1.7.0 | ✅ done |
-| 2 | [phase-2-env-validator.md](phase-2-env-validator.md) | `.env` connection validator | 1b | v1.7.0 | ✅ done |
-| 3 | [phase-3-auto-import.md](phase-3-auto-import.md) | "Matched by ID" auto-import (Sonarr + Radarr) | 2a | v1.8.0 | ✅ done |
-| 4 | [phase-4-env-example.md](phase-4-env-example.md) | Improve `.env.example` | 2b | v1.8.0 | ✅ done |
-| 5 | [phase-5-alert-e2e.md](phase-5-alert-e2e.md) | Alert webhook end-to-end test | 2c | v1.8.0 | ✅ done |
+Built mostly top to bottom; two releases may be in work side by side, but they are merged and tagged one after another in this order. The file of a release is written when its work starts.
 
-**Tier 2 shipped together as PR #21 → v1.8.0 (2026-06-18)**, same as Tier 1.
+| # | Version | What it does | Status |
+|---|---|---|---|
+| 1 | v1.13.2 | [Safe base](v1.13.2-safe-base.md): alerts for silent stops, backup tools, corrected documents | in progress |
+| 2 | v1.13.3 | Trakt sign-in on Trakt's new login address, renewal protected against losing itself | planned |
+| 3 | v1.13.4 | Season fixes: episodes announced after a season unlocked are fetched | planned |
+| 4 | v1.14.0 | Stars and hearts decide which titles stay | planned |
+| 5 | v1.15.0 | Settings page: groups, phone layout, shows what is live, in dry run or off | planned |
+| 6 | v1.16.0 | New shows can start with a few episodes; the first play fetches the rest | planned |
+| 7 | v1.17.0 | The same release is never downloaded twice; refused downloads leave the queue | planned |
+| 8 | v1.18.0 | Storage estimator (information only, never a limit) | planned |
+| 9 | v1.19.0 | Own viewing log; choose whose history counts | planned |
+| 10 | v1.20.0 | Any AI model, with a stand-in and a test button | planned |
+| 11 | v1.21.0 | Weekly picks: search widely, let the AI judge, request a set number per week | planned |
+| 12 | v1.22.0 | Learns from what was opened; results page | planned |
+| 13 | v1.23.0 | Viewing history from Netflix and Home Assistant | planned |
 
-All planned backlog phases are complete. Web GUI is deferred to a future **v2.0.0** milestone, to be built on the connection-test layer from Phase 2 (`validate`).
+## Finished phases (June 2026)
+
+Kept as history: their line numbers and "current behaviour" describe the code of that time.
+
+| File | Item | Released in |
+|---|---|---|
+| [task-1-changelog.md](task-1-changelog.md) | Backfill CHANGELOG v1.5.0–v1.6.1 | (docs) |
+| [phase-1-inprogress-boost.md](phase-1-inprogress-boost.md) | In-progress weekly priority boost | v1.7.0 |
+| [phase-2-env-validator.md](phase-2-env-validator.md) | `.env` connection validator (`validate`) | v1.7.0 |
+| [phase-3-auto-import.md](phase-3-auto-import.md) | "Matched by ID" auto-import (Sonarr + Radarr) | v1.8.0 |
+| [phase-4-env-example.md](phase-4-env-example.md) | Improve `.env.example` | v1.8.0 |
+| [phase-5-alert-e2e.md](phase-5-alert-e2e.md) | Alert webhook end-to-end test | v1.8.0 |
+
+The settings web GUI, once planned as v2.0.0, shipped in v1.13.0.

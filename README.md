@@ -18,7 +18,7 @@ Stop managing your media server manually. This system keeps your library stocked
 
 ### As people watch
 
-The script polls Jellyfin every 15 minutes and checks watch progress for each configured user. When someone watches **75% or more** of a season, the next season is automatically unlocked (all episodes monitored + search triggered). Downloads for the new season are set to **High priority** in SABnzbd.
+The script polls Jellyfin every 15 minutes and checks watch progress for each configured user. When someone watches **75% or more** of a season's aired episodes, the next season is automatically unlocked (all episodes monitored + search triggered). Watching the preview (Episode 1) of a locked season unlocks that season. Downloads for the new season are set to **High priority** in SABnzbd.
 
 ### When someone starts playing a preview episode
 
@@ -40,7 +40,7 @@ Safeguards (v1.11.0): a manual import bypasses the *arr's own import checks, so 
 
 ### Favorites: heart a title to protect it (and upgrade a movie)
 
-Off by default. When a tracked user hearts something in Jellyfin — or in a client that syncs favorites back to Jellyfin, such as Infuse — the favorites job acts on it within about a minute:
+Off by default. When a tracked user hearts something in Jellyfin (its web page or phone app; another player only counts if it saves favorites in Jellyfin), the favorites job acts on it within about a minute:
 
 | You heart… | What happens |
 |---|---|
@@ -48,14 +48,14 @@ Off by default. When a tracked user hearts something in Jellyfin — or in a cli
 | A movie on any other profile (including one already on the "to" profile) | Tagged `favorites` only. |
 | A show, or any season or episode of it | The whole series is tagged `favorites` in Sonarr. Quality is never changed and nothing is downloaded. |
 
-A Jellyfin favorite is a per-user flag that Radarr, Sonarr and cleanup tools can't see. The tag is what makes it visible: add it to your cleanup tool's exclusion list (for Jellysweep, `exclude_tags` under both movies and TV) and a hearted title is never swept.
+A Jellyfin favorite is a per-user flag that Radarr, Sonarr and cleanup tools can't see. The tag is what makes it visible: make your cleanup tool skip it and a hearted title is never swept. In Maintainerr, add a rule section "tag is not `favorites`" to both the movie and the show rule; in Jellysweep, add it to `exclude_tags` under both movies and TV.
 
 Things it never does: downgrade a movie, undo anything when a heart is removed, handle the same title twice (so moving a movie back by hand sticks), or touch a title that isn't in Radarr/Sonarr (logged and skipped).
 
 **Turning it on safely**
 
 1. Set `FAVORITES_ENABLED=true`, `FAVORITES_FROM_PROFILE` and `FAVORITES_TO_PROFILE` (profile names exactly as Radarr shows them), and leave `FAVORITES_DRY_RUN=true`. Recreate the container.
-2. Run `validate` (below) — it confirms both profiles exist and lists the tracked users.
+2. Run `validate` ([below](#validate--check-every-integration)) — it confirms both profiles exist and lists the tracked users.
 3. Read the log: every current favorite appears once as `[DRY RUN] Would upgrade …` or `[DRY RUN] Would tag …`. Nothing has been changed.
 4. Happy with the list? Set `FAVORITES_DRY_RUN=false` and recreate the container. **Every title in that list is then processed on the first pass**, so if you have many hearted movies on the "from" profile, that is many large downloads at once.
 
@@ -94,13 +94,13 @@ Each discovered item — including AI nominations — goes through these filters
 7. **Content rating** — `FILTER_CONTENT_RATINGS` (allow-list) and `FILTER_EXCLUDE_CONTENT_RATINGS` (deny-list) use Trakt's certification field directly — no `TMDB_API_KEY` required
 8. **TMDB filters** (optional, requires `TMDB_API_KEY`) — Episode count (`TMDB_MAX_EPISODES`), show status (`TMDB_ALLOWED_SHOW_STATUS`), show type (`TMDB_EXCLUDE_SHOW_TYPES`), networks (`TMDB_ALLOWED_NETWORKS`, `TMDB_DISALLOWED_NETWORKS`), **streaming providers** (`TMDB_DISALLOWED_PROVIDERS`, shows only — recommended over networks for catching streaming distributors), season count (`TMDB_MAX_SEASONS`), original language (`TMDB_ORIGINAL_LANGUAGE`)
 9. **Already in Seerr** — Skips items already requested or available
-10. **Request limit** — Stops after per-type limits (`TRAKT_MAX_SHOW_REQUESTS` / `TRAKT_MAX_MOVIE_REQUESTS`)
+10. **Request limit** — Stops after the limits per type (`TRAKT_MAX_SHOW_REQUESTS` / `TRAKT_MAX_MOVIE_REQUESTS`, or an even split of `TRAKT_MAX_REQUESTS_PER_CYCLE`)
 
 ### Premium Content Bypass
 
 High-rated content from personalised lists (`recommended`, `watchlist` by default) can bypass the year and show status filters. The original `TRAKT_MIN_RATING` floor still applies to everything — a show must clear 7.0 before bypass is even considered.
 
-**Example:** Breaking Bad (2008, Ended, rating 9.3) on your recommended list passes through even with `TRAKT_YEARS=2020-2026` and `TRAKT_ALLOWED_SHOW_STATUS=Returning Series`, because its 9.3 rating clears the 8.0 bypass bar.
+**Example:** Breaking Bad (2008, Ended, rating 9.3) on your recommended list passes through even with `TRAKT_YEARS=2020-2026` and `TMDB_ALLOWED_SHOW_STATUS=Returning Series`, because its 9.3 rating clears the 8.0 bypass bar.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
@@ -131,7 +131,7 @@ An optional `ai` pseudo-source for `TRAKT_LISTS` that asks Google Gemini to nomi
 TRAKT_LISTS=ai,recommended,watchlist,trending,popular,anticipated
 ```
 
-**How it works:** Once per discovery cycle, the script builds a taste profile from your recent Trakt watch history (titles, years, genres, play counts — `AI_HISTORY_ITEMS` per type), attaches Trakt trending + TMDB trending context and a do-not-suggest list (everything already watched, requested, or in your library), and makes **one** Gemini call covering both shows and movies. With `AI_WEB_SEARCH=true` the model also grounds its picks in live Google Search results — so "what's hot across Netflix/Max/Apple TV/Disney+ this week" is real data, not model memory. Each suggestion is then resolved to a real Trakt/TMDB ID via Trakt search (suggestions that don't resolve are dropped), and the survivors enter the **same filtering pipeline as every other source** — the AI only nominates; your rating, year, genre, network, and dedup filters still decide.
+**How it works:** Once per discovery cycle, the script builds a taste profile from your recent Trakt watch history (titles, years, genres, play counts — `AI_HISTORY_ITEMS` per type), attaches Trakt trending + TMDB trending context and a do-not-suggest list (everything already watched, requested, or in your library), and makes **one** Gemini call covering both shows and movies. With `AI_WEB_SEARCH=true` the model also grounds its picks in live Google Search results — so "what's hot across Netflix/HBO Max/Apple TV/Disney+ this week" is real data, not model memory. Each suggestion is then resolved to a real Trakt/TMDB ID via Trakt search (suggestions that don't resolve are dropped), and the survivors enter the **same filtering pipeline as every other source** — the AI only nominates; your rating, year, genre, network, and dedup filters still decide.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
@@ -149,19 +149,19 @@ The AI is also told about your `TMDB_DISALLOWED_NETWORKS` / `TMDB_DISALLOWED_PRO
 **Setup:** get a key at https://aistudio.google.com/apikey, set `GEMINI_API_KEY` in `.env`, add `ai` to `TRAKT_LISTS`, set `TRAKT_SCRIPT_TIMEOUT=600`, recreate the container. Test with a dry run:
 
 ```bash
-docker exec -e DRY_RUN=true -e TRAKT_LISTS=ai media-automation python -u /app/trakt_discovery.py discover
+docker exec cascade-media python -u /app/trakt_discovery.py discover --dry-run
 ```
 
 **Failure behaviour (fail-loud):** if the Gemini call fails for any reason — invalid key, deprecated/renamed model, quota exhausted, network error — the cycle logs an error, fires **one** alert through the configured webhook/email channels (same channels as the Trakt token alerts), and falls through to the remaining `TRAKT_LISTS` sources. A broken AI config can never break discovery, and you'll know about it without checking logs.
 
 **Notes:**
 - A grounded call takes 10–30 s. If your cycle already runs near `TRAKT_SCRIPT_TIMEOUT` (default 300 s), raise it.
-- `DRY_RUN` skips Seerr requests and DB writes but still makes the real Gemini call (that's the point of the test) — repeated dry runs count against the grounded-call free-tier daily cap.
+- A dry run sends no Seerr requests and records no titles, but it still makes the real Gemini call (that's the point of the test) — repeated dry runs count against the grounded-call free-tier daily cap.
 - Rating/vote floors are hard floors: a title with no votes yet (rating 0) is skipped unless you set `AI_MIN_RATING=0` / `AI_MIN_VOTES=0` (or the global equivalents).
-
-**What is sent to Google (privacy):** each AI cycle sends one prompt containing, for the media types you have enabled only: recent watch history (title, year, genres, play count, last-watched *date*), the full do-not-suggest list (every title in Sonarr/Radarr, your entire Trakt watched history, and titles discovery has requested), Trakt/TMDB trending titles, and the platforms you block. With `AI_PROFILE=true` it also sends the distilled taste profile: genres, themes, actors/creators, typical runtimes, rewatches, the selected Jellyfin user's favorites and binged series, and — once your shared Trakt account has ≥10 ratings — titles rated 9–10 and ≤5. The exact text of the last prompt is saved as `ai_prompt_last.txt` next to the database. **Free (unpaid-tier) Gemini API keys:** per Google's Gemini API terms, prompts and responses on the unpaid tier may be retained, used to improve Google's products, and read by human reviewers. If that's not acceptable for your household's viewing data, use a paid (billing-enabled) key or leave `ai` out of `TRAKT_LISTS`.
 - Power-user options: add `ai` to `TRAKT_CROSS_LIST_SOURCES` to treat AI nominations as a "personal signal" in two-pass mode, or to `TRAKT_PREMIUM_BYPASS_LISTS` to let high-rated AI picks bypass year/status filters.
 - `TRAKT_LANGUAGES` is an API-level list parameter, so it doesn't constrain AI suggestions (the prompt hints at it, but it's soft). If language filtering matters to you, set `TMDB_ORIGINAL_LANGUAGE` — that's a hard filter that applies to AI picks too.
+
+**What is sent to Google (privacy):** each AI cycle sends one prompt containing, for the media types you have enabled only: recent watch history (title, year, genres, play count, last-watched *date*), the full do-not-suggest list (every title in Sonarr/Radarr, your entire Trakt watched history, and titles discovery has requested), Trakt/TMDB trending titles, and the platforms you block. With `AI_PROFILE=true` it also sends the distilled taste profile: genres, themes, actors/creators, typical runtimes, rewatches, the selected Jellyfin user's favorites and binged series, and — once your shared Trakt account has ≥10 ratings — titles rated 9–10 and ≤5. The exact text of the last prompt is saved as `ai_prompt_last.txt` next to the database. **Free (unpaid-tier) Gemini API keys:** per Google's Gemini API terms, prompts and responses on the unpaid tier may be retained, used to improve Google's products, and read by human reviewers. If that's not acceptable for your household's viewing data, use a paid (billing-enabled) key or leave `ai` out of `TRAKT_LISTS`.
 
 ### TMDB Filters — Practical Notes
 
@@ -178,7 +178,7 @@ TMDB filters run at **step 8**, after rating, votes, year, genre, and content ra
 
 **`TMDB_ALLOWED_NETWORKS`**
 - This filter works reliably in production. Popular shows on mainstream networks (ABC, NBC, FOX, CBS, Hulu, etc.) do have high ratings and vote counts, so they routinely reach the TMDB check where they'll be blocked if their network isn't on your list.
-- Network names must match TMDB exactly, including spacing and capitalisation — e.g. `Apple TV` not `Apple TV+` (TMDB dropped the `+` in a 2025 rebrand), `The CW` not `CW`.
+- Network names must match TMDB exactly, including spacing and capitalisation — e.g. `Apple TV` not `Apple TV+`, `HBO Max` not `Max`, `Prime Video` not `Amazon Prime Video`, `The CW` not `CW`. TMDB renames networks now and then; the show's page on themoviedb.org has the current name.
 - If a show has no network data in TMDB (rare), it passes through rather than being blocked.
 
 **`TMDB_DISALLOWED_NETWORKS`**
@@ -194,7 +194,7 @@ TMDB filters run at **step 8**, after rating, votes, year, genre, and content ra
 - Match is case-sensitive `startswith`, not exact — `Apple TV` catches `Apple TV Amazon Channel`, but `Max` does **not** catch `Cinemax`. Pick the most-specific prefix that catches all the bundle variants for a given service.
 - **Movies are unaffected** — theatrical releases often have higher-quality non-streaming versions available (UHD Blu-ray rips), and you probably want those even when the streaming version is on a service you subscribe to. The filter is deliberately TV-only.
 - Region is set via `TMDB_PROVIDER_REGION` (ISO 3166-1 country code, default `US`).
-- Examples: `Netflix, Apple TV, HBO Max, Max, Disney Plus, Hulu, Amazon Prime Video`.
+- Examples: `Netflix, Apple TV, HBO Max, Max, Disney Plus, Hulu, Amazon Prime Video`. Provider names are not always the network names above (`Disney Plus` here, `Disney+` there).
 
 **`TMDB_ORIGINAL_LANGUAGE`**
 - Use this instead of (or alongside) `TRAKT_LANGUAGES` when you need to filter by actual production language. `TRAKT_LANGUAGES=en` filters at the API level but matches metadata language — a Korean drama with an English localisation can pass through. `TMDB_ORIGINAL_LANGUAGE=en` checks TMDB's `original_language` field, which reflects what language the show or film was actually produced in.
@@ -206,13 +206,17 @@ TMDB filters run at **step 8**, after rating, votes, year, genre, and content ra
 1. Create a Trakt API application at https://trakt.tv/oauth/applications
    - **Redirect URI:** `urn:ietf:wg:oauth:2.0:oob`
    - **Permissions:** No special permissions needed (leave /checkin and /scrobble unchecked)
-2. Add your Client ID and Client Secret to `.env`
-3. Rebuild: `docker compose build && docker compose up -d`
+2. Add your Client ID and Client Secret to `.env`, and set `TRAKT_DISCOVERY_ENABLED=true`
+3. Recreate the container so it reads them: `docker compose up -d`
 4. Authenticate: `docker exec cascade-media python -u /app/trakt_discovery.py auth`
 5. Visit the URL displayed, enter the code
-6. Set `TRAKT_DISCOVERY_ENABLED=true` in `.env` and restart
+
+With the [Web GUI](#web-gui) on, all of this works in the browser instead: enter the ID and secret on the **Trakt discovery** page, save, press **Connect Trakt**.
 
 ### Commands
+
+`--dry-run` needs v1.13.2 or newer ([details](#dry-run)).
+
 ```bash
 # Authenticate with Trakt
 docker exec cascade-media python -u /app/trakt_discovery.py auth
@@ -221,7 +225,7 @@ docker exec cascade-media python -u /app/trakt_discovery.py auth
 docker exec cascade-media python -u /app/trakt_discovery.py status
 
 # Dry run (see what would be requested without making changes)
-docker exec -e DRY_RUN=true cascade-media python -u /app/trakt_discovery.py discover
+docker exec cascade-media python -u /app/trakt_discovery.py discover --dry-run
 
 # Run discovery now
 docker exec cascade-media python -u /app/trakt_discovery.py discover
@@ -238,6 +242,8 @@ docker exec cascade-media python -u /app/trakt_discovery.py validate
 # Send a real test alert and assert each channel delivered (see below)
 docker exec cascade-media python -u /app/trakt_discovery.py test-alert --verify
 ```
+
+`discover` ends with exit code 0 after a normal run, 3 if the database is read-only, and 4 if none of your Trakt watch history could be read (nothing is requested then). The scheduler records the result and [alerts](#alerts) if no run succeeds for 26 hours.
 
 ### `validate` — check every integration
 
@@ -283,7 +289,7 @@ In Jellyseerr (or Overseerr), go to **Settings > Services > Sonarr**, edit each 
 
 **Cost:** ~15 seconds of extra delay between Seerr "Request" and the first NZB grab. Movies (Radarr) are unaffected.
 
-Leave Sonarr's other Seerr settings (Default Server, Quality Profile, Root Folder, Enable Scan, etc.) unchanged.
+Leave the other settings of that Sonarr entry (Default Server, Quality Profile, Root Folder, Enable Scan, etc.) unchanged.
 
 ### 3. Get API Keys
 
@@ -306,7 +312,7 @@ nano .env  # or use your preferred editor
 
 Fill in your actual values for the API keys and service URLs.
 
-### 5. Build and Run
+### 5. Start the Container
 
 ```bash
 docker compose pull && docker compose up -d
@@ -343,7 +349,10 @@ The GUI speaks plain HTTP, like the webhook listener: keep it on your LAN, or pu
 rm -f /var/lib/docker/unraid/images/cascade-media-icon.png /usr/local/emhttp/state/plugins/dynamix.docker.manager/images/cascade-media-icon.png
 ```
 
-To manage the stack from the **Compose Manager** plugin (Compose Up / Down / Update buttons on the Docker tab) instead of the command line, register the existing folder once:
+To manage the stack from the **Compose Manager** plugin (Compose Up / Down / Update buttons on the Docker tab) instead of the command line, register the existing folder once.
+
+> These steps are **not verified on a current Unraid version**; names and buttons in the plugin may differ.
+
 
 1. Stop the copy that was started from the command line: `docker compose down` in the folder that holds `docker-compose.yml` (your data folder is untouched).
 2. Docker tab → **Add New Stack** → name it `cascade-media` → open **Advanced** and set the stack directory to that same folder (e.g. `/mnt/user/appdata/media-automation`) → **OK**. This makes the plugin use the `docker-compose.yml` and `.env` already there rather than a new copy on the flash drive.
@@ -355,14 +364,14 @@ To manage the stack from the **Compose Manager** plugin (Compose Up / Down / Upd
 
 All configuration is done via the `.env` file (see `.env.example` for a template), and every setting below can also be changed from the [Web GUI](#web-gui).
 
-> **Maintainers — critical rule:** `.env.example` and the Web GUI change together. A pull request that adds, removes or renames a variable, or changes its default, allowed values or meaning, must update `webui/schema.py` in the same pull request (along with this table, `SYSTEM_DOCUMENTATION.md` and `templates/cascade-media.xml`). `tests/test_webui.py` fails CI when the variable names in the two drift apart; defaults and help text are not machine-checked, so review those by hand.
+> **Maintainers — critical rule:** `.env.example` and the Web GUI change together. A pull request that adds, removes or renames a variable, or changes its default, allowed values or meaning, must update `webui/schema.py` in the same pull request (along with this table, `SYSTEM_DOCUMENTATION.md` and `templates/cascade-media.xml`). `tests/test_webui.py` and `tests/test_docs_sync.py` fail CI when names or defaults drift apart; help text is not machine-checked, so review it by hand.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `SONARR_URL` | Required | Sonarr server URL |
 | `SONARR_API_KEY` | | Sonarr API key |
-| `RADARR_URL` | | Radarr server URL (enables movie auto-import and the favorites job) |
-| `RADARR_API_KEY` | | Radarr API key (enables movie auto-import and the favorites job) |
+| `RADARR_URL` | | Radarr server URL (enables movie auto-import and the favorites job, and tells AI discovery which movies you have) |
+| `RADARR_API_KEY` | | Radarr API key |
 | `AUTO_IMPORT_BLOCKED` | `true` | Auto-resolve Sonarr/Radarr "matched by ID — Manual Import required" queue blocks (Radarr handling needs `RADARR_URL`/`RADARR_API_KEY`). Files the *arr rejected (sample, not an upgrade, …) and ambiguous multi-file downloads are never forced — see [Matched-by-ID auto-import](#matched-by-id-auto-import) |
 | `JELLYFIN_URL` | Required | Jellyfin server URL |
 | `JELLYFIN_API_KEY` | | Jellyfin API key |
@@ -373,15 +382,15 @@ All configuration is done via the `.env` file (see `.env.example` for a template
 | `WATCH_THRESHOLD` | `0.75` | How much of a season must be watched before the next unlocks (0.75 = 75%) |
 | `RUN_INTERVAL_MINUTES` | `15` | How often the polling loop runs (in minutes) |
 | `NEW_SERIES_LOOKBACK_HOURS` | `48` | How far back to look for newly added series |
-| `DRY_RUN` | `false` | Set to `true` to log what would happen without making changes — no Sonarr/Seerr writes, no queue deletions, and no DB state (series stay unprocessed, so the real run still sets them up) |
+| `DRY_RUN` | `false` | Set to `true` to log what would happen without making changes: nothing is written to Sonarr, Radarr, Seerr or SABnzbd, and nothing is recorded that would change a later real run. For one command, use [`--dry-run`](#dry-run) instead |
 | `LOG_LEVEL` | `INFO` | Logging level (DEBUG, INFO, WARNING, ERROR) |
 | `RUN_CATCHUP_ON_START` | `false` | Process all existing series on container start |
 | `WEBHOOK_PORT` | `9191` | Port for the webhook listener |
 | `WEBHOOK_SECRET` | *(required for webhooks)* | Shared secret Sonarr must send (webhook **Password** field, or `?token=` on the URL). Unset = webhooks refused (403); the poll still runs |
 | `MAX_WEBHOOK_CONNECTIONS` | `8` | Concurrent webhook connections; extra connections are dropped |
 | `MAX_PENDING_WEBHOOKS` | `50` | Distinct series waiting for a webhook worker; beyond this the server answers 503 and the poll picks the series up |
-| `SABNZBD_URL` | Required | SABnzbd server URL |
-| `SABNZBD_API_KEY` | | SABnzbd API key (required for download priority management) |
+| `SABNZBD_URL` | | SABnzbd server URL (optional, needed for download priorities) |
+| `SABNZBD_API_KEY` | | SABnzbd API key (optional, needed for download priorities) |
 | `INPROGRESS_BOOST_WINDOW_DAYS` | `7` | Weekly priority boost window. A new episode of a season you watched within this many days is bumped to High in SABnzbd. `0` = disabled. See [In-progress weekly priority boost](#in-progress-weekly-priority-boost) |
 | `PLAYBACK_CHECK_INTERVAL` | `45` | How often to check for active playback (in seconds) |
 | `TRAKT_CLIENT_ID` | | Trakt API client ID (from https://trakt.tv/oauth/applications) |
@@ -394,9 +403,9 @@ All configuration is done via the `.env` file (see `.env.example` for a template
 | `TRAKT_LISTS` | `recommended,watchlist,trending,popular,anticipated` | Which Trakt lists to check (processed in order; personalized lists first ensures they get priority). Also accepts `ai` — see [AI-Powered Discovery](#ai-powered-discovery-gemini) |
 | `TRAKT_MIN_RATING` | `7.0` | Minimum Trakt rating to request |
 | `TRAKT_MIN_VOTES` | `100` | Minimum vote count to request |
-| `TRAKT_MAX_REQUESTS_PER_CYCLE` | `10` | Max new requests per discovery cycle (split evenly between shows/movies if per-type limits not set) |
-| `TRAKT_MAX_SHOW_REQUESTS` | | Max show requests per cycle (overrides even split) |
-| `TRAKT_MAX_MOVIE_REQUESTS` | | Max movie requests per cycle (overrides even split) |
+| `TRAKT_MAX_REQUESTS_PER_CYCLE` | `10` | Max new requests per discovery cycle, split evenly between shows and movies while both limits below are `0` |
+| `TRAKT_MAX_SHOW_REQUESTS` | `0` | Max show requests per cycle. `0` = no own limit: half of the maximum above, or all of it if only the movie limit is set |
+| `TRAKT_MAX_MOVIE_REQUESTS` | `0` | Max movie requests per cycle. `0` = no own limit: half of the maximum above, or all of it if only the show limit is set |
 | `TRAKT_ITEMS_PER_LIST` | `20` | How many items to fetch per list |
 | `TRAKT_CROSS_LIST_PRIORITY` | `true` | Process items appearing on both a source and target list first (highest-confidence picks) |
 | `TRAKT_CROSS_LIST_SOURCES` | `recommended,watchlist` | Lists providing the "personal signal" for cross-list priority |
@@ -407,17 +416,17 @@ All configuration is done via the `.env` file (see `.env.example` for a template
 | `TRAKT_YEARS` | | Year filter (e.g., `2020-2026`) — applied at both API and application level |
 | `FILTER_CONTENT_RATINGS` | | Allow-list for content ratings using Trakt certification — no `TMDB_API_KEY` needed (e.g., `TV-14,TV-MA,PG-13,R`). TV values: `TV-Y`, `TV-Y7`, `TV-G`, `TV-PG`, `TV-14`, `TV-MA`. Movie values: `G`, `PG`, `PG-13`, `R`, `NC-17`. Empty = all ratings allowed. |
 | `FILTER_EXCLUDE_CONTENT_RATINGS` | | Deny-list for content ratings — blocks items with these ratings (e.g., `TV-Y,TV-Y7,G,PG`). Runs alongside the allow-list; either can block an item. |
-| `TMDB_API_KEY` | | TMDB API key (enables episode count, show status, show type, network, and season count filters — get a free key at https://www.themoviedb.org/settings/api) |
+| `TMDB_API_KEY` | | TMDB API key (enables all `TMDB_*` filters below — get a free key at https://www.themoviedb.org/settings/api) |
 | `TMDB_MAX_EPISODES` | `0` | Skip shows with more than this many total episodes (0 = disabled, requires `TMDB_API_KEY`) |
 | `TMDB_ALLOWED_SHOW_STATUS` | | Only allow shows with these statuses (comma-separated, requires `TMDB_API_KEY`). Values: `Returning Series`, `Planned`, `In Production`, `Ended`, `Canceled`, `Pilot`. Empty = all statuses allowed. |
 | `TMDB_EXCLUDE_SHOW_TYPES` | | Skip shows of these TMDB types (comma-separated, requires `TMDB_API_KEY`). Values: `Scripted`, `Miniseries`, `Documentary`, `Reality`, `News`, `Talk Show`. Note: values with spaces (e.g. `Talk Show`) are safe in `.env` — the whole line is read as-is. |
-| `TMDB_ALLOWED_NETWORKS` | | Only allow shows from these networks (comma-separated, requires `TMDB_API_KEY`). Examples: `HBO`, `Netflix`, `AMC`, `FX`, `Apple TV`, `Hulu`, `Disney+`, `Showtime`. |
+| `TMDB_ALLOWED_NETWORKS` | | Only allow shows from these networks (comma-separated, requires `TMDB_API_KEY`). Examples: `HBO`, `HBO Max`, `Netflix`, `AMC`, `FX`, `Apple TV`, `Hulu`, `Disney+`, `Prime Video`. |
 | `TMDB_DISALLOWED_NETWORKS` | | Skip shows from these networks (comma-separated, requires `TMDB_API_KEY`). Inverse of `TMDB_ALLOWED_NETWORKS`. Examples: `Netflix`, `Hulu`, `Disney+`. Note: only checks originating network — for streaming distributors use `TMDB_DISALLOWED_PROVIDERS`. |
 | `TMDB_DISALLOWED_PROVIDERS` | | Skip **shows only** that are currently streaming on these subscription providers in `TMDB_PROVIDER_REGION` (comma-separated, requires `TMDB_API_KEY`). Uses TMDB Watch Providers API — more reliable than `TMDB_DISALLOWED_NETWORKS` for catching streaming distributors and surviving network rebrands. Case-sensitive `startswith` match (so `Apple TV` catches `Apple TV Amazon Channel` but `Max` does not catch `Cinemax`). Movies are unaffected. Examples: `Netflix, Apple TV, HBO Max, Max`. |
 | `TMDB_PROVIDER_REGION` | `US` | ISO 3166-1 country code for the Watch Providers lookup (used by `TMDB_DISALLOWED_PROVIDERS`). |
 | `TMDB_MAX_SEASONS` | `0` | Skip shows with more than this many seasons (0 = disabled, requires `TMDB_API_KEY`). Complements `TMDB_MAX_EPISODES` — use one or both. |
 | `TMDB_ORIGINAL_LANGUAGE` | | Filter by original production language (comma-separated ISO 639-1 codes, requires `TMDB_API_KEY`). More accurate than `TRAKT_LANGUAGES` which uses metadata language. Applies to both shows and movies. Examples: `en`, `en,fr`, `ko,ja`. Empty = all languages allowed. |
-| `TRAKT_SEERR_RECHECK_DAYS` | `365` | Days before a `skipped_exists` record expires and the item is re-evaluated. Useful with auto-deletion tools (e.g. Jellysweep) — content deleted from your library will re-enter the discovery pipeline after this window and may be re-requested. `0` = permanent (never re-check). |
+| `TRAKT_SEERR_RECHECK_DAYS` | `365` | Days before a `skipped_exists` record expires and the item is re-evaluated. Useful with cleanup tools (e.g. Maintainerr or Jellysweep) — content deleted from your library will re-enter the discovery pipeline after this window and may be re-requested. `0` = permanent (never re-check). |
 | `TRAKT_PREMIUM_BYPASS_ENABLED` | `true` | Allow high-rated content from configured lists to bypass year/status filters |
 | `TRAKT_PREMIUM_BYPASS_MIN_RATING` | `8.0` | Minimum rating to qualify for bypass |
 | `TRAKT_PREMIUM_BYPASS_LISTS` | `recommended,watchlist` | List sources eligible for bypass |
@@ -436,7 +445,7 @@ All configuration is done via the `.env` file (see `.env.example` for a template
 | `SABNZBD_QUEUE_WAIT_SECONDS` | `120` | How long to wait for a grabbed episode to appear in SABnzbd's queue before giving up on prioritising it |
 | `SCRIPT_TIMEOUT_MINUTES` | `30` | A poll or webhook run is stopped after this many minutes |
 | `TRAKT_SCRIPT_TIMEOUT` | `300` | A discovery run is stopped after this many seconds. With AI discovery, keep it ≥ `AI_TIMEOUT_SECONDS` + 120 |
-| `ALERT_WEBHOOK_URL` | | Discord / Slack / ntfy.sh webhook that receives alerts |
+| `ALERT_WEBHOOK_URL` | | Discord / Slack / ntfy.sh webhook that receives [alerts](#alerts) |
 | `ALERT_EMAIL_TO` | | Address that receives alert emails |
 | `ALERT_EMAIL_FROM` | | From address for alert emails |
 | `ALERT_EMAIL_SUBJECT_PREFIX` | `[Cascade Media Alert]` | Subject prefix for alert emails (handy for mail filters) |
@@ -444,7 +453,7 @@ All configuration is done via the `.env` file (see `.env.example` for a template
 | `SMTP_PORT` | `587` | SMTP port |
 | `SMTP_USER` | | SMTP username |
 | `SMTP_PASS` | | SMTP password (for Gmail, an App Password) |
-| `SMTP_USE_TLS` | `true` | Use STARTTLS for SMTP |
+| `SMTP_USE_TLS` | `true` | `true` = STARTTLS, `false` = encrypted from the first byte (SMTPS, usually port 465) |
 | `WEBUI_PASSWORD` | *(GUI off when unset)* | Password for the [Web GUI](#web-gui) (any username). Only settable in `.env` |
 | `WEBUI_PORT` | `9292` | Port the Web GUI listens on (part of the container's port mapping) |
 | `FAVORITES_ENABLED` | `false` | Turn on the [favorites job](#favorites-heart-a-title-to-protect-it-and-upgrade-a-movie). Needs `RADARR_URL`/`RADARR_API_KEY`. |
@@ -459,7 +468,7 @@ All configuration is done via the `.env` file (see `.env.example` for a template
 
 ### Finding Your Seerr User ID
 
-The `SEERR_USER_ID` setting controls which Seerr user Trakt discovery requests are attributed to. This matters if you use tools like Jellysweep that act on content based on who requested it.
+The `SEERR_USER_ID` setting controls which Seerr user Trakt discovery requests are attributed to. This matters if you use a cleanup tool (e.g. Maintainerr or Jellysweep) that acts on content based on who requested it.
 
 **Option A — Seerr web UI:**
 1. Go to **Settings → Users**
@@ -532,14 +541,45 @@ One-time processing for series that were already in Sonarr before this script wa
 
 ### Dry Run
 ```bash
-docker exec -e DRY_RUN=true cascade-media python /app/media_automation.py
+docker exec cascade-media python /app/media_automation.py --dry-run
 ```
-Logs what changes would be made without actually modifying anything.
+Logs what changes would be made without actually modifying anything. `--dry-run` works with `media_automation.py`, `trakt_discovery.py` and `favorites.py`, and only for that one command; the running container is not affected. It also wins over a `DRY_RUN` value saved in the Web GUI, which `docker exec -e DRY_RUN=true` does not.
+
+> **Needs v1.13.2 or newer.** Older versions ignore the flag and run for real; use `docker exec -e DRY_RUN=true cascade-media …` there.
+
+Not covered: `reprocess` still clears the series from the database, and `auth`, `reauth` and `reset` always do what they say.
 
 ### Show Help
 ```bash
 docker exec cascade-media python /app/media_automation.py help
 ```
+
+### Back Up, Check and Restore
+`ops.py` *(v1.13.2+)* looks after the data folder. It never prints a password, a key or a title.
+
+```bash
+docker exec cascade-media python /app/ops.py backup before-update     # database + saved settings, keeps the newest 14
+docker exec cascade-media python /app/ops.py verify                   # compare with the newest backup; exit code 1 on a problem
+docker exec cascade-media python /app/ops.py report --hours 26        # version, runs, open alerts, counts
+docker exec cascade-media python /app/ops.py set LOG_LEVEL=DEBUG      # save settings through the Web GUI's own checks
+docker exec cascade-media python /app/ops.py restart                  # restart the scheduler and wait until it is healthy
+```
+
+A backup is a folder in `<data>/backups/`, named after its time (UTC) and label, with the database, `gui_settings.json` and a list of row counts and non-secret settings. It is safe while the container runs. The files hold your Trakt sign-in and API keys, so treat them like the originals. Don't copy the `.db` file yourself instead: the newest rows are in the `-wal` file next to it.
+
+```bash
+docker exec cascade-media python /app/ops.py restore <backup> --settings   # the saved settings only
+```
+
+Restoring the database (`restore <backup> --db`) needs a stopped container. It keeps your current Trakt sign-in if it is newer than the one in the backup, and puts the replaced files aside instead of deleting them:
+
+```bash
+docker compose stop
+docker compose run --rm cascade-media python /app/ops.py restore <backup> --db
+docker compose up -d
+```
+
+`set` needs the Web GUI (`WEBUI_PASSWORD`). `rehearsal <folder>` writes a copy of the data folder for a trial container: always a dry run, without AI or alerts, and unable to renew your Trakt sign-in.
 
 ## Update to Latest Version
 
@@ -571,7 +611,7 @@ docker logs cascade-media --tail 20       # confirm no startup errors
 To pin to a specific version instead of `:latest`, edit the `image:` line in `docker-compose.yml`:
 
 ```yaml
-image: ghcr.io/normalee1993/cascade-media:1.2.0
+image: ghcr.io/normalee1993/cascade-media:1.13.2   # any version in CHANGELOG.md, without the "v"
 ```
 
 Released versions and their changes are documented in [CHANGELOG.md](./CHANGELOG.md).
@@ -581,13 +621,32 @@ Released versions and their changes are documented in [CHANGELOG.md](./CHANGELOG
 The container is designed to run unattended. Several operator-facing behaviors were added in v1.2.0 — none require configuration, but knowing they exist helps when something goes wrong.
 
 ### Health checks
-A built-in Docker `HEALTHCHECK` probes the webhook HTTP server on port 9191 every 30 seconds. If the scheduler or its webhook listener wedges, the container is marked unhealthy and surfaces in `docker compose ps` (and Unraid's container view).
+A built-in Docker `HEALTHCHECK` probes the webhook HTTP server (`WEBHOOK_PORT`, default 9191) every 30 seconds. If the scheduler or its webhook listener wedges, or the playback check stalls, the container is marked unhealthy and surfaces in `docker compose ps` (and Unraid's container view).
 
 ```bash
 docker compose ps                                                   # column "STATUS" shows (healthy)
 docker inspect cascade-media --format '{{.State.Health.Status}}' # → "healthy"
 docker inspect cascade-media --format '{{json .State.Health}}'   # full probe history
 ```
+
+### Alerts
+With a webhook or email configured (`ALERT_*`, `SMTP_*`), the container tells you when it needs you:
+
+| Alert | When |
+|---|---|
+| Trakt sign-in | The sign-in is missing, could not be renewed, or was renewed but could not be saved |
+| Database readonly | Discovery cannot write to the database |
+| AI discovery failure | The AI call failed; the other lists still ran |
+| Favorites job | A quality profile name does not exist, or a change in Radarr/Sonarr failed (at most once a day per kind) |
+| No new titles since … | Discovery is on, but no run finished successfully for 26 hours *(v1.13.2+)* |
+| The nightly search asked for nothing | Three good runs in a row requested no title *(v1.13.2+)* |
+| … has not answered for 3 hours | Sonarr, Radarr, Jellyfin, SABnzbd or Seerr cannot be reached or refuses the API key; you also hear when it works again *(v1.13.2+)* |
+| The playback check hangs | The loop had to be restarted twice within a day, or is switched off *(v1.13.2+)* |
+
+The last four are remembered across restarts: one message, a reminder after three days if nothing changed, and at most six a day in total. Test your channels with [`test-alert --verify`](#test-alert---verify--confirm-alert-delivery).
+
+### Memory
+`docker-compose.yml` caps the container at 768 MB. Normal use is far below that; the room is for the poll, a webhook and discovery running at the same moment. If memory does run out, the kernel should stop such a run rather than the scheduler.
 
 ### Non-root user
 The container runs as **UID 99 GID 100** — Unraid's `nobody:users` convention. On Unraid this matches `/mnt/user/appdata/*` ownership so the bind mount works without any host-side `chown`. On other Linux hosts you may need to make the data directory writable by UID 99:
@@ -604,13 +663,9 @@ The scheduler handles SIGTERM and SIGINT cleanly. `docker stop cascade-media` ty
 
 ## How the Database Works
 
-The script uses a SQLite database at `/data/media_automation.db` (persisted via Docker volume) to track:
+The container keeps its memory in a SQLite database at `/data/media_automation.db` (persisted via Docker volume): which series are set up, which seasons are unlocked, which downloads were moved up, what discovery has looked at and requested, your Trakt sign-in, which hearts were handled, and when the background runs last worked. Every table is described in [SYSTEM_DOCUMENTATION.md](./SYSTEM_DOCUMENTATION.md#database-schema).
 
-- **processed_series**: Which series have already had their monitoring configured
-- **unlocked_seasons**: Which seasons have been fully unlocked (either by initial request or by watch progress)
-- **priority_boosts**: Which seasons have had their SABnzbd download priorities boosted (prevents re-boosting on every poll cycle)
-
-The database auto-cleans entries for series that no longer exist in Sonarr (e.g., deleted by JellySweep). You never need to manually edit the database under normal operation.
+Entries for series that no longer exist in Sonarr (e.g. removed by a cleanup tool) are deleted automatically. You never need to edit the database by hand under normal operation.
 
 ### Where the data lives (and why renaming the container is safe)
 
@@ -647,8 +702,9 @@ cascade-media holds full-admin API keys for Sonarr, Radarr, Seerr, Jellyfin and 
 - Check logs for "Seerr: Found request for..." to verify the lookup worked.
 
 **Webhook was skipped**
-- Look for "Script already running, skipping" in the logs. This only happens for polling runs, not webhooks. Webhooks have their own queue and will wait for each other.
-- The series will still be picked up on the next 15-minute poll cycle.
+- "Poll script already running, skipping" in the logs is about polling runs, not webhooks. Webhooks have their own queue and run up to three at a time.
+- "Webhook refused" or "Webhook rejected" says what is wrong, usually the [secret](#1-configure-sonarr-webhook).
+- The series will still be picked up on the next poll cycle (every 15 minutes by default).
 
 **Download stuck in the Sonarr/Radarr queue ("Manual Import required")**
 - Symptom: a completed download sits in Activity → Queue as `importBlocked`/`importPending` with *"Found matching series/movie via grab history, but release was matched to series/movie by ID. Automatic import is not possible."*
@@ -674,12 +730,16 @@ cascade-media holds full-admin API keys for Sonarr, Radarr, Seerr, Jellyfin and 
 - Run `docker exec cascade-media python /app/media_automation.py` to trigger a manual check.
 
 **Got a "Trakt token refresh FAILED" or "Database readonly" alert email**
-- Check DB ownership: `stat /mnt/user/appdata/cascade-media/data/media_automation.db` — should be `uid=99 gid=100 mode=664`. If the container can't write to the DB, `save_tokens()` fails *after* Trakt has already rotated the refresh_token, locking you out until manual re-auth.
-- Fix permissions from the host: `docker exec --user root cascade-media chown 99:users /data/media_automation.db && docker exec --user root cascade-media chmod 660 /data/media_automation.db`
-- Re-authenticate (interactive, ~1 min): `docker exec cascade-media python -u /app/trakt_discovery.py auth`. Visit the URL it prints (`https://trakt.tv/activate`), enter the 8-character code, approve. The script saves the new tokens automatically.
-- Confirm with `docker exec -e DRY_RUN=true cascade-media python -u /app/trakt_discovery.py discover` — should show "Loaded N watched shows / N watched movies" with no readonly errors.
+- Check who owns the database file on the host, in the folder that is mapped to `/data` (`DATA_DIR`): `stat <data folder>/media_automation.db` — it should say uid 99, gid 100, mode 0660. If the container can't write to the DB, the new sign-in is lost *after* Trakt has already replaced the old one, locking you out until you sign in again.
+- Fix it in the server's own terminal: `chown 99:100 <data folder>/media_automation.db*` and `chmod 660 <data folder>/media_automation.db*`. This can't be done with `docker exec`: since v1.11.0 even root inside the container has no right to change file owners.
+- Sign in again (~1 min): **Reconnect Trakt** in the [Web GUI](#web-gui), or `docker exec cascade-media python -u /app/trakt_discovery.py auth`. Visit the URL it shows (`https://trakt.tv/activate`), enter the 8-character code, approve. The new sign-in is saved automatically.
+- Confirm with `docker exec cascade-media python -u /app/trakt_discovery.py discover --dry-run` — should show "Loaded N watched shows / movies from Trakt history" with no readonly errors.
+
+**Got a "has not answered for 3 hours" alert** *(v1.13.2+)*
+- The message says what went wrong: no connection (the service is off, or its address changed), or it refuses the API key. Fix it, then press **Test connections** in the [Web GUI](#web-gui). A second message confirms that the service works again.
+
 **Container reports unhealthy** *(v1.2.0+)*
-- Read the probe history: `docker inspect cascade-media --format '{{json .State.Health}}'`. Repeated non-zero `ExitCode` entries mean the webhook server is not responding on port 9191.
+- Read the probe history: `docker inspect cascade-media --format '{{json .State.Health}}'`. Repeated non-zero `ExitCode` entries mean the webhook server is not responding on port 9191, or answers 503 because the playback check has stalled (v1.11.0+; a fresh check is started automatically).
 - Verify port 9191 isn't being claimed by another process on the host.
 - Check container logs: `docker logs cascade-media --tail 50`. A wedged Trakt discovery loop or stalled subprocess will usually show up here.
 - Recover by restarting: `docker compose restart cascade-media`.
