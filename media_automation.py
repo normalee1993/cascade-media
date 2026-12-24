@@ -331,7 +331,9 @@ def set_season_flags(series_id, flags, session=None):
         log.info(f"  [DRY RUN] Would set the season flags of series {series_id}: {flags}")
         return
     seasons = [{"seasonNumber": number, "monitored": on} for number, on in sorted(flags.items())]
-    sonarr_post("/seasonpass", {"series": [{"id": series_id, "seasons": seasons}]}, session=session)
+    # Sonarr answers {}. None means no answer at all: rate limited on every try, or an unreadable one.
+    if sonarr_post("/seasonpass", {"series": [{"id": series_id, "seasons": seasons}]}, session=session) is None:
+        raise ValueError("Sonarr did not confirm the season flags")
 
 
 def set_episodes_monitored(ids, monitored, session=None):
@@ -342,7 +344,8 @@ def set_episodes_monitored(ids, monitored, session=None):
     if DRY_RUN:
         log.info(f"  [DRY RUN] Would set {len(ids)} episodes to {'monitored' if monitored else 'unmonitored'}")
         return
-    sonarr_put("/episode/monitor", {"episodeIds": ids, "monitored": monitored}, session=session)
+    if sonarr_put("/episode/monitor", {"episodeIds": ids, "monitored": monitored}, session=session) is None:
+        raise ValueError("Sonarr did not confirm the change of the episodes")
 
 
 def radarr_get(endpoint, session=None):
@@ -416,27 +419,39 @@ def arr_queue(app, session=None):
     """Every download in the queue of 'sonarr' or 'radarr', as one list.
 
     None if any page could not be read: half a queue must never look like the
-    whole one.
+    whole one. A download that ends between two pages moves the next ones up, and
+    one of them is on neither page. So the number of different records must be the
+    announced one, else the queue is read once more, then given up as unknown.
+    A used-up time limit (BudgetExceeded) is raised.
     """
     get, kind = {"sonarr": (sonarr_get, "Series"), "radarr": (radarr_get, "Movie")}[app]
     size = 200
-    items, page = [], 1
-    while True:
-        try:
-            data = get(f"/queue?page={page}&pageSize={size}&includeUnknown{kind}Items=false", session=session)
-            records = data.get("records") if isinstance(data, dict) else None
-            if not isinstance(records, list):
-                raise ValueError("no usable answer")
-            total = data.get("totalRecords")
-            items.extend(records)
-            if len(records) < size if total is None else page * size >= total:
-                return items
-            if not records:
-                raise ValueError(f"an empty page, but {total} items announced")
-        except Exception as e:
-            log.warning(f"Could not read page {page} of the {app.capitalize()} queue: {redact(e)}")
-            return None
-        page += 1
+    for _ in range(2):
+        items, page, total = [], 1, None
+        while True:
+            try:
+                data = get(f"/queue?page={page}&pageSize={size}&includeUnknown{kind}Items=false", session=session)
+                records = data.get("records") if isinstance(data, dict) else None
+                if not isinstance(records, list):
+                    raise ValueError("no usable answer")
+                announced = data.get("totalRecords")
+                if page == 1:
+                    total = announced
+                items.extend(records)
+                if announced != total or len(records) < size or (total is not None and page * size >= total):
+                    break
+            except BudgetExceeded:
+                raise
+            except Exception as e:
+                if isinstance(e, requests.exceptions.Timeout):
+                    _call_timeout()  # the last call only gets the time that is left: raises if that was it
+                log.warning(f"Could not read page {page} of the {app.capitalize()} queue: {redact(e)}")
+                return None
+            page += 1
+        if announced == total and (total is None or len({item.get("id") for item in items}) == total):
+            return items
+    log.warning(f"The {app.capitalize()} queue changed while it was read, twice in a row; it counts as unknown")
+    return None
 
 
 def jellyfin_get(endpoint, params=None, session=None):
@@ -1343,11 +1358,14 @@ def cleanup_unwanted_queue_items(series_id, title):
         return 0
 
     # Sonarr lists one record per episode, so a double episode or a season pack
-    # has several with the same downloadId. A release that still waits for the
-    # download client has none and is judged by itself.
+    # has several with the same downloadId. A release that still waits has no
+    # downloadId, but one record per episode too, and deleting any of them drops
+    # the whole release: what its records have in common keeps them together.
     downloads = {}
     for item in queue:
-        downloads.setdefault(item.get("downloadId") or ("waiting", item.get("id")), []).append(item)
+        release = item.get("downloadId") or ("waiting", item.get("title"), item.get("indexer"),
+                                             item.get("protocol"), item.get("seriesId"))
+        downloads.setdefault(release, []).append(item)
 
     cancelled = 0
     for items in downloads.values():
@@ -1991,7 +2009,7 @@ def check_user_progress(conn, user_id, series_by_title, series_by_tvdb, all_seri
 # episodes announced later stayed off and were never fetched.
 REPAIR_KEY = "repair:missed-episodes"  # in app_state: the plan, "pending" until all of it is done
 REPAIR_MAX_SEASONS, REPAIR_MAX_EPISODES = 3, 20
-REPAIR_MAX_TRIES = 10  # polls that tried a season and failed
+REPAIR_MAX_TRIES = 10  # polls that tried a season (or the alert) and failed
 
 
 def _episodes_with_history(series_id, season, session=None):
@@ -2120,6 +2138,28 @@ def _finish_repair(conn, state, all_series):
         log.info(f"  Missed episodes: {state['episodes']} in {state['seasons']} seasons; this was a one-time check")
 
 
+def _send_repair_alert(conn, state):
+    """Tell once that there was too much to repair.
+
+    The daily limit or a failed delivery can hold the alert back, so "alert_tries"
+    in the stored state counts the polls that may still try it; 0 = settled."""
+    if DRY_RUN:
+        log.info("  [DRY RUN] Would send the alert about the missed episodes")
+        return
+    sent = alerts.notify(conn, "season-repair", "Missed episodes found, nothing was changed",
+                         f"Cascade Media found {state['episodes']} episodes in {state['seasons']} seasons that were "
+                         f"announced after the season was unlocked and never fetched. It repairs at most "
+                         f"{REPAIR_MAX_EPISODES} episodes in {REPAIR_MAX_SEASONS} seasons by itself, so it changed "
+                         f"nothing and will not try again.\n"
+                         f"The log of the container lists them. For those you want: switch on the season and its "
+                         f"episodes in Sonarr and start a search there.")
+    left = 0 if sent else state["alert_tries"] - 1
+    db.set_state(conn, REPAIR_KEY, {**state, "alert_tries": left})
+    if not sent:
+        log.warning("  The alert about the missed episodes was not sent, "
+                    + ("trying again at the next poll" if left else "giving up"))
+
+
 def repair_missed_episodes(conn):
     """Fetch the episodes the old unlock missed, once per database.
 
@@ -2128,6 +2168,8 @@ def repair_missed_episodes(conn):
     poll finishes what is still open in the plan."""
     state = db.get_state(conn, REPAIR_KEY)
     if state is not None and not state.get("pending"):
+        if state.get("alert_tries"):
+            _send_repair_alert(conn, state)
         return
     if state is None:
         log.info("=== Looking for episodes that were announced after their season was unlocked ===")
@@ -2166,14 +2208,9 @@ def repair_missed_episodes(conn):
     if too_many:
         log.warning(f"  {counts['episodes']} missed episodes in {counts['seasons']} seasons are more than "
                     f"expected; nothing was changed")
-        db.set_state(conn, REPAIR_KEY, {**counts, "repaired": 0})
-        alerts.notify(conn, "season-repair", "Missed episodes found, nothing was changed",
-                      f"Cascade Media found {counts['episodes']} episodes in {counts['seasons']} seasons that were "
-                      f"announced after the season was unlocked and never fetched. It repairs at most "
-                      f"{REPAIR_MAX_EPISODES} episodes in {REPAIR_MAX_SEASONS} seasons by itself, so it changed "
-                      f"nothing and will not try again.\n"
-                      f"The log of the container lists them. For those you want: switch on the season and its "
-                      f"episodes in Sonarr and start a search there.")
+        state = {**counts, "repaired": 0, "alert_tries": REPAIR_MAX_TRIES}
+        db.set_state(conn, REPAIR_KEY, state)  # first: whatever happens to the alert, never look again
+        _send_repair_alert(conn, state)
         return
 
     state = {**counts, "planned_at": planned_at, "given_up": 0, "pending": int(bool(found)),

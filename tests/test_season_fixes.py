@@ -37,6 +37,7 @@ from tests.test_service_helpers import BASE, Answer, Call
 USER = "user-1"
 NOW = datetime.now(timezone.utc)
 DOWN = requests.exceptions.ConnectionError("down")
+BUSY = Answer(429, {})  # on every try: the request helper then gives None and raises nothing
 # Every way in which a read can go wrong: none of them means "there is nothing".
 BAD_ANSWERS = (Answer(500, {}), Answer(401, {}), Answer(200, None), Answer(200, {"message": "x"}), DOWN)
 TABLES = ("processed_series", "unlocked_seasons", "priority_boosts", "episode_boosts")
@@ -214,10 +215,12 @@ class Sonarr:
         if record is None:
             return Answer(404, {"message": "NotFound"})
         nzo = record.get("downloadId")
+        # A waiting release has no downloadId, but goes as a whole too.
+        same = ("downloadId",) if nzo else ("downloadId", "title", "indexer", "protocol", "seriesId")
         if query.get("blocklist", "false") == "true":
             self.blocklisted.append(nzo or record["title"])
         if query.get("removeFromClient") == "true" or not nzo:
-            self.queue = [r for r in self.queue if r is not record and (not nzo or r.get("downloadId") != nzo)]
+            self.queue = [r for r in self.queue if any(r.get(k) != record.get(k) for k in same)]
             world.sab = [s for s in world.sab if s["nzo_id"] != nzo]
         self.cancelled.append(nzo or record["title"])
         return Answer(200, {})
@@ -510,6 +513,25 @@ class HelperTests(SeasonCase):
         ma.set_episodes_monitored([self.sonarr.id_of(1, 2, 2)], True, session=session)
         self.assertEqual([c.session is session for c in self.world.calls], [True, True])
 
+    def test_no_confirmation_is_a_failure(self):
+        """Rate limited three times in a row, the request helper gives None and raises nothing."""
+        ids = [self.sonarr.id_of(1, 2, 2)]
+        for silent in (BUSY, Answer(200, None)):
+            with self.subTest(silent.status_code):
+                with self.world.broken("POST", "/seasonpass", silent), self.assertRaises(ValueError):
+                    ma.set_season_flags(1, {2: True})
+                with self.world.broken("PUT", "/episode/monitor", silent), self.assertRaises(ValueError):
+                    ma.set_episodes_monitored(ids, True)
+
+    def test_an_empty_object_is_a_confirmation(self):
+        """What the real Sonarr answers to /seasonpass, here as a real response."""
+        real = requests.Response()
+        real.status_code, real._content = 202, b"{}"
+        with self.world.broken("POST", "/seasonpass", real) as rule:
+            self.assertEqual(ma.sonarr_post("/seasonpass", {}), {})
+            ma.set_season_flags(1, {2: True})
+        self.assertEqual(rule["used"], 2)
+
     def test_dry_run_sends_nothing_and_says_so(self):
         for fn, args in ((ma.set_season_flags, (1, {2: True})),
                          (ma.set_episodes_monitored, ([self.sonarr.id_of(1, 2, 2)], True))):
@@ -559,17 +581,18 @@ class UnlockTests(SeasonCase):
         self.assertEqual({self.sonarr.episodes[i]["episodeNumber"] for i in sent["episodeIds"]}, {2, 3, 4})
 
     def test_the_flag_call_fails_and_the_season_still_comes(self):
-        for trouble in (Answer(500, {}), Answer(400, {}), DOWN):
+        for trouble in (Answer(500, {}), Answer(400, {}), BUSY, DOWN):
             with self.subTest(trouble):
                 with self.conn:
                     self.conn.execute("DELETE FROM unlocked_seasons")
                 self.sonarr._set_all(1, 2, False)
                 self.sonarr.commands.clear()
                 with self.world.broken("POST", "/seasonpass", trouble) as rule, \
-                        self.assertLogs("media-automation", "WARNING"):
+                        self.assertLogs("media-automation", "WARNING") as logged:
                     self.assertTrue(self.unlock())
                 self.assertGreater(rule["used"], 0)
                 self.assertEqual(self.sonarr.on(1, 2), {1, 2, 3, 4})
+                self.assertIn("Failed to switch on Example Show Season 2 itself", "\n".join(logged.output))
                 self.assertEqual([c["name"] for c in self.sonarr.commands], ["SeasonSearch"])
                 self.assertTrue(ma.is_season_unlocked(self.conn, 1, 2))
 
@@ -581,9 +604,11 @@ class UnlockTests(SeasonCase):
 
     def test_episodes_that_could_not_be_switched_on_are_not_forgotten(self):
         """Noted as unlocked without its episodes, the season would never be tried again."""
-        with self.world.broken("PUT", "/episode/monitor", Answer(500, {})):
-            self.swallow(self.unlock)
-        self.assertFalse(ma.is_season_unlocked(self.conn, 1, 2))
+        for trouble in (Answer(500, {}), BUSY):
+            with self.subTest(trouble.status_code):
+                with self.world.broken("PUT", "/episode/monitor", trouble):
+                    self.swallow(self.unlock)
+                self.assertFalse(ma.is_season_unlocked(self.conn, 1, 2))
         self.unlock()
         self.assertEqual(self.sonarr.on(1, 2), {1, 2, 3, 4})
         self.assertTrue(ma.is_season_unlocked(self.conn, 1, 2))
@@ -771,6 +796,31 @@ class QueueCleanupTests(SeasonCase):
         self.sonarr.download(1, 2, [3], None, status="delay", title="unwanted too")
         self.assertEqual(sorted(self.clean()), ["unwanted", "unwanted too"])
         self.assertEqual([r["title"] for r in self.sonarr.queue], ["wanted"])
+
+    def test_a_waiting_release_with_one_wanted_half_stays(self):
+        """It has one record per episode, and deleting one of them drops all of it."""
+        self.sonarr.download(1, 2, [1, 2], None, status="delay", title="double", indexer="A", protocol="usenet")
+        self.assertEqual(self.clean(), [])
+        self.sonarr.queue.reverse()
+        self.assertEqual(self.clean(), [])
+        self.assertEqual(len(self.sonarr.queue), 2)
+
+    def test_a_waiting_release_without_a_wanted_episode_goes_once(self):
+        self.sonarr.download(1, 2, [2, 3, 4], None, status="delay", title="pack", indexer="A", protocol="usenet")
+        self.assertEqual(self.clean(), ["pack"])
+        self.assertEqual(len(self.world.writes), 1, "one delete per release")
+
+    def test_waiting_releases_that_differ_in_one_thing_are_not_one(self):
+        self.sonarr.add(2, "Sample Series", {1: (True, [ep(1, -9, "on")])})
+        same = {"title": "release", "indexer": "A", "protocol": "usenet"}
+        for other in ({"title": "other"}, {"indexer": "B"}, {"protocol": "torrent"}, {"sid": 2}):
+            with self.subTest(other):
+                self.sonarr.queue, self.sonarr.cancelled = [], []
+                self.sonarr.download(1, 2, [2], None, status="delay", **same)
+                self.sonarr.download(other.get("sid", 1), 1, [1], None, status="delay",
+                                     **{**same, **{k: v for k, v in other.items() if k != "sid"}})
+                self.assertEqual(self.clean(), ["release"])
+                self.assertEqual(len(self.sonarr.queue), 1)
 
     def test_other_shows_are_left_alone(self):
         self.sonarr.add(2, "Sample Series", {1: (False, [ep(1, -9), ep(2, -8)])})
@@ -1124,7 +1174,7 @@ class RepairCase(SeasonCase):
             1: (True, [ep(1, -200, "on file"), ep(2, -193, "on file")]),
             2: (False, [ep(1, -60, "on file"), ep(2, -53, "on file"), ep(3, -40)]
                 + [ep(n, -10 + 0.1 * n) for n in missed] + [ep(n, 3 + n) for n in upcoming]),
-            3: (False, [ep(1, -5, "on"), ep(2, -4)])})
+            3: (False, [ep(1, -5, "on"), ep(2, -4), ep(3, 5)])})
         self.unlocked(sid, 1, -200)
         if unlock:
             self.unlocked(sid, 2, -30)
@@ -1169,6 +1219,18 @@ class RepairTests(RepairCase):
         self.running_season()
         for number in (4, 5):
             self.sonarr.remember(1, 2, number, "grabbed", "downloadFolderImported", "episodeFileDeleted")
+        self.repair()
+        self.assert_untouched()
+        self.assertEqual(ma.find_missed_episodes(self.conn, ma.sonarr_get("/series")), [])
+
+    def test_a_show_that_is_switched_off_is_not_looked_at(self):
+        self.running_season(1)
+        self.running_season(2, "Sample Series")
+        self.sonarr.series[1]["monitored"] = False
+        found = ma.find_missed_episodes(self.conn, ma.sonarr_get("/series"))
+        self.assertEqual([item["series_id"] for item in found], [2])
+        self.sonarr.series[2]["monitored"] = False
+        self.assertEqual(ma.find_missed_episodes(self.conn, ma.sonarr_get("/series")), [])
         self.repair()
         self.assert_untouched()
 
@@ -1264,7 +1326,10 @@ class RepairTests(RepairCase):
         self.running_season()
         before = self.dump()
         found = ma.find_missed_episodes(self.conn, ma.sonarr_get("/series"))
-        self.assertTrue(found)
+        self.assertEqual([(item["series_id"], item["title"], item["season"]) for item in found],
+                         [(1, "Example Show", 2)])
+        self.assertEqual([[e["episodeNumber"] for e in found[0][part]] for part in ("missed", "upcoming")],
+                         [[4, 5], [6, 7]])
         self.assert_untouched()
         self.assertEqual(self.dump(), before)
 
@@ -1305,6 +1370,57 @@ class RepairLimitTests(RepairCase):
         self.shows(21)
         self.repair()
         self.assertIsNotNone(db.get_state(self.conn, "alert:season-repair"))
+
+    def polls(self, count):
+        """Polls so far apart that the quiet time after a failed delivery is over."""
+        for _ in range(count):
+            with self.conn:
+                self.conn.execute("DELETE FROM app_state WHERE key LIKE 'alert:%'")
+            self.repair()
+
+    def test_an_alert_that_could_not_be_delivered_is_sent_later(self):
+        self.shows(21)
+        lost = {"webhook": (False, 500), "email": None}
+        with patch.object(alerts, "deliver", return_value=lost) as deliver:
+            self.repair()
+            self.polls(2)
+        self.assertEqual(deliver.call_count, 3)
+        self.world.calls.clear()
+        self.polls(1)
+        self.assertEqual(len(self.alerts), 1)
+        self.assertIn("21 episodes in 1 seasons", self.alerts[0][1])
+        self.polls(3)
+        self.assertEqual(len(self.alerts), 1, "sent once")
+        self.assertEqual(self.world.calls, [], "nobody looks at Sonarr again")
+
+    def test_an_alert_held_back_by_the_daily_limit_is_sent_later(self):
+        self.shows(21)
+        db.set_state(self.conn, alerts.SENT_KEY, [db.iso(NOW)] * alerts.MAX_PER_DAY)
+        self.repair()
+        self.assertEqual(self.alerts, [])
+        db.del_state(self.conn, alerts.SENT_KEY)
+        self.repair()
+        self.assertEqual(len(self.alerts), 1)
+
+    def test_the_alert_is_given_up_after_ten_polls(self):
+        self.shows(21)
+        lost = {"webhook": (False, 500), "email": None}
+        with patch.object(alerts, "deliver", return_value=lost) as deliver:
+            self.repair()
+            self.polls(15)
+        self.assertEqual(deliver.call_count, 10)
+        self.polls(1)
+        self.assertEqual(self.alerts, [])
+        self.assertTrue(all(type(n) is int for n in json.loads(self.remembered()[0]).values()))
+
+    def test_dry_run_leaves_an_alert_that_is_due_alone(self):
+        self.shows(21)
+        with patch.object(alerts, "deliver", return_value={"webhook": (False, 500), "email": None}):
+            self.repair()
+        before = self.dump()
+        with self.dry():
+            self.repair()
+        self.assertEqual((self.alerts, self.dump()), ([], before))
 
     def test_seasons_without_a_missed_episode_do_not_count(self):
         self.shows(1, 0, 0, 0, 0)
@@ -1381,6 +1497,21 @@ class RepairOnceTests(RepairCase):
     def test_the_search_fails(self):
         self.failed_write("POST", "/command")
 
+    def test_no_confirmation_is_not_done(self):
+        """Rate limited on every try, or an answer without a usable body: nothing is raised."""
+        self.running_season()
+        for method, path, silent in (("POST", "/seasonpass", BUSY), ("PUT", "/episode/monitor", BUSY),
+                                     ("POST", "/command", BUSY), ("POST", "/command", Answer(200, None)),
+                                     ("POST", "/command", Answer(200, {}))):
+            with self.subTest(path=path, silent=silent.status_code):
+                with self.world.broken(method, path, silent) as rule:
+                    self.repair()
+                self.assertGreater(rule["used"], 0)
+                self.assertEqual((self.plan()["pending"], len(self.plan()["open"])), (1, 1))
+        self.repair()
+        self.assert_repaired()
+        self.assertEqual(self.plan()["pending"], 0)
+
     def plan(self):
         return json.loads(self.remembered()[0])
 
@@ -1449,6 +1580,17 @@ class RepairOnceTests(RepairCase):
             self.sonarr.remember(1, 2, number, "grabbed", "downloadFolderImported", "episodeFileDeleted")
         self.repair()
         self.assert_untouched()
+        self.assertEqual(self.plan()["pending"], 0)
+
+    def test_a_half_done_season_with_nothing_missed_left_still_gets_its_upcoming_ones(self):
+        """Its flag is on but its known episodes are off, and nobody else would switch them on."""
+        self.half_done("PUT", "/episode/monitor")
+        self.assertTrue(self.sonarr.flags(1)[2])
+        for number in (4, 5):
+            self.sonarr.remember(1, 2, number, "grabbed", "downloadFolderImported", "episodeFileDeleted")
+        self.repair()
+        self.assertEqual((self.sonarr.on(1, 2), self.sonarr.on(1, 3)), ({1, 2, 6, 7}, {1}))
+        self.assertEqual(self.sonarr.commands, [], "there is nothing to search for")
         self.assertEqual(self.plan()["pending"], 0)
 
     def test_a_show_that_was_removed_or_switched_off_since(self):

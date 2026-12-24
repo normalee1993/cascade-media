@@ -320,8 +320,8 @@ class SlowUnlockTests(LoopCase):
                                 for n in (1, 2, 3)])
         if call.path.endswith("/queue"):
             return Answer(200, {"totalRecords": 2, "records": [
-                {"seriesId": 42, "episodeId": 102, "downloadId": "nzo-2"},
-                {"seriesId": 42, "episodeId": 103, "downloadId": "nzo-3"}]})
+                {"id": 1, "seriesId": 42, "episodeId": 102, "downloadId": "nzo-2"},
+                {"id": 2, "seriesId": 42, "episodeId": 103, "downloadId": "nzo-3"}]})
         return Answer(200, {"id": 1})
 
     def test_the_boost_is_finished_however_long_it_takes(self):
