@@ -1131,7 +1131,7 @@ def process_new_series(conn, series):
     v1.2.3 tried to DELETE the running search command and discovered Sonarr
     returns 409 Conflict for any command in `started` status (transitions
     queued→started in <1 s). v1.2.4 removed the cancel attempt and moved the
-    fix to the Jellyseerr config layer instead. See README "Required external
+    fix to the Jellyseerr config layer instead. See SYSTEM_DOCUMENTATION "Required external
     configuration" for the setting.
     """
     series_id = series["id"]
@@ -2233,7 +2233,8 @@ def boost_season_priority(conn, series_id, season_number, title, force_e02=False
 
         # If we found and boosted items, we're done
         if boosted > 0 or DRY_RUN:
-            mark_season_boosted(conn, series_id, season_number)
+            if not DRY_RUN:  # a note from a dry run would make the later real run skip the boost
+                mark_season_boosted(conn, series_id, season_number)
             log.info(f"  Priority boost complete for {title} S{season_number:02d}: {boosted} items updated")
             return
 
@@ -2643,6 +2644,10 @@ def cleanup_stale_db_entries(conn):
         if not stale_ids:
             return
 
+        if DRY_RUN:
+            log.info(f"  [DRY RUN] Would remove {len(stale_ids)} stale entries from the database")
+            return
+
         for sid, title in stale_ids:
             log.info(f"  Cleaning up stale DB entry: '{title}' (ID: {sid})")
 
@@ -2748,12 +2753,16 @@ def run_reprocess(series_id):
         title = series.get("title", str(series_id))
         log.info(f"Reprocessing: {title} (ID: {series_id})")
 
-        # Clear from DB
-        with conn:
-            c = conn.cursor()
-            c.execute("DELETE FROM processed_series WHERE sonarr_id = ?", (series_id,))
-            c.execute("DELETE FROM unlocked_seasons WHERE sonarr_id = ?", (series_id,))
-        log.info(f"  Cleared DB entries for {title}")
+        # Clear from DB. Not in a dry run: the next real poll would take the seasons
+        # for locked, switch every episode on again and search for them.
+        if DRY_RUN:
+            log.info(f"  [DRY RUN] Would clear the DB entries for {title}")
+        else:
+            with conn:
+                c = conn.cursor()
+                c.execute("DELETE FROM processed_series WHERE sonarr_id = ?", (series_id,))
+                c.execute("DELETE FROM unlocked_seasons WHERE sonarr_id = ?", (series_id,))
+            log.info(f"  Cleared DB entries for {title}")
 
         # Reprocess
         process_new_series(conn, series)

@@ -84,7 +84,14 @@ def connect(busy_ms=30000):
                 raise
             time.sleep(0.1 * (attempt + 1))
     tighten_file_mode(path())
-    ensure_schema(conn)
+    try:
+        ensure_schema(conn)
+    except sqlite3.OperationalError as e:
+        # A read-only file must not stop the caller: check_db_writable() and the
+        # alerts can only report it with an open connection.
+        if "readonly" not in str(e).lower():
+            conn.close()
+            raise
     return conn
 
 

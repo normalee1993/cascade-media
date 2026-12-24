@@ -258,7 +258,7 @@ Movies go Trakt -> Seerr -> Radarr directly and need nothing from this script, w
 | `catchup` | Process all existing series (one-time) |
 | `webhook <id>` | Process single series by Sonarr ID |
 | `playback` | Check active Jellyfin sessions |
-| `reprocess <id>` | Clear and reprocess a series. Clears the database entries even in a dry run |
+| `reprocess <id>` | Clear and reprocess a series. A dry run clears nothing |
 | `list` | Display all processed series |
 
 `--dry-run` works with every command (v1.13.2).
@@ -351,7 +351,7 @@ Discover movies and TV shows from Trakt, filter through 13-stage pipeline, reque
 | `validate [--send]` | Check every integration; `--send` also sends a test alert. Exit code 1 if Trakt, Sonarr or Jellyfin fails |
 | `test-alert [--verify]` | Send a test alert; `--verify` prints the result per channel and exits 1 if one failed |
 
-`--dry-run` works with `discover` (v1.13.2). Exit codes of `discover`: 0 = normal run, 3 = database read-only, 4 = the watched history could not be read for any of the enabled types (if only one fails, the other goes on and the run counts as normal).
+`--dry-run` works with `discover` (v1.13.2); `auth`, `reauth` and `reset` refuse it, because they always change the stored data. Exit codes of `discover`: 0 = normal run, 1 = a needed setting is missing or the run broke off with an error, 3 = database read-only, 4 = the watched history could not be read for any of the enabled types (if only one fails, the other goes on and the run counts as normal).
 
 ### Trakt sign-in
 OAuth device code. The access token is renewed 3 days before it expires; each renewal token works only once, so a renewal that cannot be saved means signing in again. Before each run `check_db_writable()` makes sure the database can be written. Failures send an [alert](#alertspy) once per run.
@@ -459,7 +459,7 @@ A browser page (v1.13.0) for viewing and changing every setting in `.env.example
 ### How settings are stored and applied
 - Saved settings go to `gui_settings.json` next to the SQLite DB (`/data`, mode 660, written atomically). The container's `.env` is never modified.
 - `webui.overlay.apply()` is the first thing every entrypoint does (`scheduler.py`, `media_automation.py`, `trakt_discovery.py`, and `settings.py` for everything that imports it): it layers the file over `os.environ` before any configuration is read. **GUI values win over `.env`.** A missing or corrupt file is ignored (never blocks startup).
-- `--dry-run` on the command line sets `DRY_RUN=true` after that (v1.13.2), so it also wins over a saved `DRY_RUN=false`. An `-e DRY_RUN=true` given to `docker exec` does not. Older images ignore the flag and run for real.
+- `--dry-run` on the command line sets `DRY_RUN=true` after that (v1.13.2), so it also wins over a saved `DRY_RUN=false`. `scheduler.py --dry-run` hands the flag to every poll, webhook and discovery run it starts. An `-e DRY_RUN=true` given to `docker exec` does not. Older images ignore the flag and run for real.
 - Poll, webhook, discovery and `docker exec` runs are fresh processes, so they pick up saved settings on their next run. Settings read by the long-running scheduler process (its schedule, the in-process playback monitor and favorites job, service URLs/keys, `WEBHOOK_SECRET`) carry `restart=True` in the schema and apply after **Restart scheduler**. The alert settings are read at the moment an alert is sent.
 - Restart = graceful shutdown (same path as SIGTERM) followed by `os.execv` of `scheduler.py`. It keeps PID 1, so it works with any container restart policy and never needs `docker compose`.
 - Protected keys are never taken from the GUI file: `WEBUI_PASSWORD`, `WEBUI_PORT`, `WEBUI_ENABLED` (reserved, not used), `WEBHOOK_PORT`, `DATA_DIR`, `DB_PATH`, `CONFIG_OVERRIDES_PATH`.
@@ -510,12 +510,12 @@ Rules that keep an older image able to open a newer database: only `CREATE … I
 
 | Key | When | Subject |
 |---|---|---|
-| `discovery-silent` | Discovery is on and no run finished successfully in the last 26 hours | `No new titles since <date>` |
-| `discovery-empty` | The last 3 good runs all requested nothing | `The nightly search asked for nothing` |
+| `discovery-silent` | Discovery is on, `DRY_RUN` is off, and no run finished successfully in the last 26 hours. Switching discovery on or `DRY_RUN` off starts the 26 hours again | `No new titles since <date>` |
+| `discovery-empty` | Discovery is on, `DRY_RUN` is off, and the last 3 good runs all requested nothing | `The nightly search asked for nothing` |
 | `service-<name>` | Sonarr, Radarr, Jellyfin, SABnzbd or Seerr gave no good answer for 3 hours; a refused key counts too | `<Name> has not answered for 3 hours`, later `Working again: <Name>` |
 | `playback-loop` | Two or more restarts of the playback loop within 24 hours, or the loop is switched off | `The playback check hangs` |
 
-Each service that is configured gets one small GET (5 s, no retry). After the first start the clock begins at the first tick, so an update never sends a message by itself. The texts contain no titles and no names of people.
+Each service that is configured gets one small GET (5 s, no retry). After the first start the clock begins at the first tick, so an update never sends a message by itself. Time in which nobody looked does not count: after a gap of more than an hour a service that was already failing gets its 3 hours again, after more than 26 hours the discovery clock starts again too. Alerts that are already open stay open. The texts contain no titles and no names of people.
 
 ### ops.py
 Operator commands, standard library only. Run them with `docker exec cascade-media python /app/ops.py …`, or pipe the file into an older container: `docker exec -i cascade-media python - backup LABEL < ops.py`.
@@ -523,7 +523,7 @@ Operator commands, standard library only. Run them with `docker exec cascade-med
 | Command | Effect |
 |---|---|
 | `backup LABEL` | A backup set in `<data>/backups/<UTC time>_<label>/`: database (SQLite's own backup, then checked), `gui_settings.json`, `manifest.json` (version, rows per table, non-secret settings). Keeps the newest 14 |
-| `verify [SET]` | Read-only: database check, tables that lost rows, settings that differ. Exit code 1 on a problem |
+| `verify [SET]` | Read-only: database check, tables that lost rows, settings that differ. Exit code 1 if it finds any of these, also after a setting was changed on purpose. Fewer rows after a show was removed from Sonarr are only a note |
 | `report [--hours 26]` | Read-only: version, runs, open alerts, counts |
 | `set KEY=VALUE …` | Saves settings through the GUI's own API; `KEY=` saves an empty value, `--reset KEY` goes back to `.env` |
 | `restart` | Asks the GUI for a restart and waits until the health check answers |
@@ -548,8 +548,8 @@ Defaults and meaning are in the [README table](./README.md#environment-variables
 | | `DRY_RUN` | every script |
 | Scheduler and webhook | `RUN_INTERVAL_MINUTES`, `PLAYBACK_CHECK_INTERVAL`, `RUN_CATCHUP_ON_START`, `WEBHOOK_PORT`, `WEBHOOK_SECRET`, `MAX_WEBHOOK_CONNECTIONS`, `MAX_PENDING_WEBHOOKS`, `SCRIPT_TIMEOUT_MINUTES`, `TRAKT_SCRIPT_TIMEOUT` | `scheduler.py` |
 | | `LOG_LEVEL` | `media_automation.py`, `trakt_discovery.py` |
-| Web GUI | `WEBUI_PASSWORD` (unset = GUI off; only settable in `.env`), `WEBUI_PORT` | `webui/server.py` |
-| Discovery schedule | `TRAKT_DISCOVERY_ENABLED`, `TRAKT_DISCOVERY_TIME`, `TRAKT_DISCOVERY_TZ` | `scheduler.py` |
+| Web GUI | `WEBUI_PASSWORD` (unset = GUI off; only settable in `.env`), `WEBUI_PORT` | `webui/server.py`, `ops.py` |
+| Discovery schedule | `TRAKT_DISCOVERY_ENABLED`, `TRAKT_DISCOVERY_TIME`, `TRAKT_DISCOVERY_TZ` | `scheduler.py`; `alerts.py` reads the switch and the time zone |
 | Trakt app | `TRAKT_CLIENT_ID`, `TRAKT_CLIENT_SECRET` | `trakt_discovery.py`, `webui/trakt_auth.py` |
 | Discovery | `TRAKT_DISCOVER_SHOWS`, `TRAKT_DISCOVER_MOVIES`, `TRAKT_LISTS`, `TRAKT_ITEMS_PER_LIST`, `TRAKT_MAX_REQUESTS_PER_CYCLE`, `TRAKT_MAX_SHOW_REQUESTS`, `TRAKT_MAX_MOVIE_REQUESTS`, `TRAKT_SEERR_RECHECK_DAYS`, `TRAKT_CROSS_LIST_PRIORITY`, `TRAKT_CROSS_LIST_SOURCES`, `TRAKT_CROSS_LIST_TARGETS` | `trakt_discovery.py` |
 | Filters (Trakt data) | `TRAKT_MIN_RATING`, `TRAKT_MIN_VOTES`, `TRAKT_YEARS`, `TRAKT_LANGUAGES`, `TRAKT_GENRES`, `TRAKT_EXCLUDE_GENRES`, `FILTER_CONTENT_RATINGS`, `FILTER_EXCLUDE_CONTENT_RATINGS` | `trakt_discovery.py` |
@@ -700,11 +700,14 @@ key TEXT PRIMARY KEY, value TEXT, updated_at TEXT
 -- value: JSON
 -- "alert:<key>"    what was sent: {"first", "last", "sent"}
 -- "alerts.since"   when the check for silent stops ran for the first time
+-- "alerts.last-tick"   when it ran last
+-- "alerts.discovery-off"   from when the 26 hours count again (discovery off, dry run, or a long gap)
+-- "alerts.sent"    times of the alerts of the last 24 hours (for the limit of 6)
 -- "service:<name>" last good and first bad answer: {"ok", "down", "problem"}
 -- "every:<key>", "once:<name>"   written by claim_every() and once()
 ```
 
-**`job_runs`** (v1.13.2) - One row per background run, kept for 400 days. Owner: `db.py`; the scheduler writes start and end, the run itself its counts
+**`job_runs`** (v1.13.2) - One row per background run. Rows older than 400 days are deleted when the scheduler starts. Owner: `db.py`; the scheduler writes start and end, the run itself its counts
 ```sql
 id INTEGER PRIMARY KEY, job TEXT, subject TEXT, started_at TEXT, finished_at TEXT,
 ok INTEGER, dry_run INTEGER, detail TEXT

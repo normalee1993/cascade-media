@@ -20,13 +20,15 @@ A safer base for the releases that follow: the container now says when a part of
   They are remembered across restarts: one message, a reminder after three days, at most six a day. The first start after the update sends nothing.
 - **`ops.py`, tools for the data folder:** `backup`, `verify`, `report`, `set`, `restart`, `rehearsal` and `restore`. Backups are safe while the container runs, and neither the screen nor the list inside a backup shows a password or key. See the README's [Back Up, Check and Restore](./README.md#back-up-check-and-restore).
 - **`--dry-run`** for `media_automation.py`, `trakt_discovery.py` and `favorites.py`. It also wins over a `DRY_RUN` value saved in the web GUI, which `docker exec -e DRY_RUN=true` never did.
-- **`discover` has exit codes:** 0 normal, 3 database read-only, 4 no watched history readable. Each scheduled run is recorded (new table `job_runs`: time, result, number of requests, no titles).
+- **`discover` has exit codes:** 0 normal, 1 missing setting or unexpected error, 3 database read-only, 4 no watched history readable. Each scheduled run is recorded (new table `job_runs`: time, result, number of requests, no titles).
 - **Shared modules** for the coming releases: `version.py`, `settings.py` (settings read live, no restart needed), `db.py` (new tables `app_state` and `job_runs`) and `alerts.py`.
 - **`tests/test_docs_sync.py`** fails when a setting, a default, a table or a changelog link is missing in one of the documents.
 
 ### Fixed
 - **A failed request to Seerr no longer blocks a title for a year.** It was stored as "already there" and only looked at again after `TRAKT_SEERR_RECHECK_DAYS`. Now nothing is stored, and the title gets its chance the next night.
 - **Dry runs of discovery no longer write to the list of discovered titles.** Skipped titles were recorded even with `DRY_RUN=true`.
+- **Dry runs leave nothing behind that changes a later real run.** `reprocess` cleared the show's rows, so the next poll searched for its seasons again; a simulated boost made the real one skip the season; rows of removed shows were deleted. `auth`, `reauth` and `reset` refuse `--dry-run`.
+- **Discovery stops right away when no watched history can be read,** instead of asking Trakt's lists and the AI first.
 - **SABnzbd priorities count as set only if SABnzbd confirms it.** Any answer used to count as success.
 - **The AI prompt names the right rating limit** (`AI_MIN_RATING`; it said `TRAKT_MIN_RATING`).
 - **`NEW_SERIES_LOOKBACK_HOURS` defaults to 48 everywhere.** The code and the settings page said 24, the documents 48.
@@ -52,7 +54,7 @@ A safer base for the releases that follow: the container now says when a part of
 - Going back to v1.13.1 needs no change to the database; it ignores the two new tables.
 
 ### Notes
-- SemVer: PATCH. No new settings. @@TESTS@@ unit tests.
+- SemVer: PATCH. No new settings. 718 unit tests.
 
 ## [v1.13.1] - 2026-12-24
 

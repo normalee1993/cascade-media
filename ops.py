@@ -46,6 +46,8 @@ SET_RE = re.compile(r"^\d{8}T\d{6}Z_.")
 SECRET_RE = re.compile(r"(KEY|SECRET|PASS|PASSWORD|TOKEN)$")
 # Fewer rows are normal here: a fact is dropped when it is over, old runs are pruned.
 MAY_SHRINK = {"app_state", "job_runs"}
+# Every poll removes the rows of shows that are gone from Sonarr.
+SHRINKS_WITH_SONARR = {"processed_series", "unlocked_seasons", "priority_boosts"}
 
 
 class Problem(Exception):
@@ -338,6 +340,8 @@ def cmd_verify(args):
         for table, rows in sorted((manifest.get("tables") or {}).items()):
             if table not in now:
                 problems.append(f"Table {table} is gone ({rows} rows in the set)")
+            elif now[table] < rows and now[table] and table in SHRINKS_WITH_SONARR:
+                print(f"Table {table} has {rows - now[table]} rows fewer: normal after a show was removed from Sonarr")
             elif now[table] < rows and table not in MAY_SHRINK:
                 problems.append(f"Table {table} lost rows: {rows} before, {now[table]} now")
         if name:
@@ -604,6 +608,11 @@ def _restore_database(folder, replaced):
         check_sound(conn, "The database in the set")
     current = None
     if os.path.exists(target):
+        # First, and on its own: a file that can be read but not written must not
+        # cost the newer sign-in.
+        with contextlib.suppress(sqlite3.DatabaseError, OSError, Problem):
+            with read_only(target) as conn:
+                current = sign_in(conn)
         try:
             with contextlib.closing(sqlite3.connect(target, timeout=5)) as conn:
                 # Moves the rows of the -wal file into the main file. SQLite only
@@ -616,7 +625,13 @@ def _restore_database(folder, replaced):
         except sqlite3.DatabaseError as e:
             if "locked" in str(e) or "busy" in str(e):
                 raise Problem("Another process has the database open. Stop the container first.") from None
-            print(f"The current database can't be read ({e}); it is kept as it is")
+            if isinstance(e, sqlite3.OperationalError):
+                raise Problem(f"The current database can't be written ({e}). Make the data folder belong to "
+                              "user 99, group 100, then try again. If the file is beyond repair, move it out "
+                              "of the data folder first.") from None
+            print(f"The current database is damaged ({e}); it is kept as it is")
+            if current is None:
+                print("Its Trakt sign-in can't be read, so the older one from the set is used")
     # Everything that can fail happens on a file beside the live one.
     part = f"{target}.restore"
     try:

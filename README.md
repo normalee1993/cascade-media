@@ -243,7 +243,7 @@ docker exec cascade-media python -u /app/trakt_discovery.py validate
 docker exec cascade-media python -u /app/trakt_discovery.py test-alert --verify
 ```
 
-`discover` ends with exit code 0 after a normal run, 3 if the database is read-only, and 4 if none of your Trakt watch history could be read (nothing is requested then). The scheduler records the result and [alerts](#alerts) if no run succeeds for 26 hours.
+`discover` ends with exit code 0 after a normal run, 1 if a needed setting is missing or the run broke off with an error, 3 if the database is read-only, and 4 if none of your Trakt watch history could be read (nothing is requested then). The scheduler records the result and [alerts](#alerts) if no run succeeds for 26 hours.
 
 ### `validate` — check every integration
 
@@ -547,7 +547,7 @@ Logs what changes would be made without actually modifying anything. `--dry-run`
 
 > **Needs v1.13.2 or newer.** Older versions ignore the flag and run for real; use `docker exec -e DRY_RUN=true cascade-media …` there.
 
-Not covered: `reprocess` still clears the series from the database, and `auth`, `reauth` and `reset` always do what they say.
+Not covered: `auth`, `reauth` and `reset`. They always change the stored data, so they refuse `--dry-run`.
 
 ### Show Help
 ```bash
@@ -559,7 +559,7 @@ docker exec cascade-media python /app/media_automation.py help
 
 ```bash
 docker exec cascade-media python /app/ops.py backup before-update     # database + saved settings, keeps the newest 14
-docker exec cascade-media python /app/ops.py verify                   # compare with the newest backup; exit code 1 on a problem
+docker exec cascade-media python /app/ops.py verify                   # compare with the newest backup; exit code 1 if something is lost or a setting differs
 docker exec cascade-media python /app/ops.py report --hours 26        # version, runs, open alerts, counts
 docker exec cascade-media python /app/ops.py set LOG_LEVEL=DEBUG      # save settings through the Web GUI's own checks
 docker exec cascade-media python /app/ops.py restart                  # restart the scheduler and wait until it is healthy
@@ -579,7 +579,9 @@ docker compose run --rm cascade-media python /app/ops.py restore <backup> --db
 docker compose up -d
 ```
 
-`set` needs the Web GUI (`WEBUI_PASSWORD`). `rehearsal <folder>` writes a copy of the data folder for a trial container: always a dry run, without AI or alerts, and unable to renew your Trakt sign-in.
+`<backup>` is the folder's name or its label. `verify` also reports a setting you changed yourself since the backup.
+
+`set` and `restart` need the Web GUI (`WEBUI_PASSWORD`). `rehearsal /data/<new folder>` writes a copy of the database and the saved settings for a trial container (delete it afterwards): always a dry run, without AI or alerts, and unable to renew your Trakt sign-in.
 
 ## Update to Latest Version
 
@@ -638,8 +640,8 @@ With a webhook or email configured (`ALERT_*`, `SMTP_*`), the container tells yo
 | Database readonly | Discovery cannot write to the database |
 | AI discovery failure | The AI call failed; the other lists still ran |
 | Favorites job | A quality profile name does not exist, or a change in Radarr/Sonarr failed (at most once a day per kind) |
-| No new titles since … | Discovery is on, but no run finished successfully for 26 hours *(v1.13.2+)* |
-| The nightly search asked for nothing | Three good runs in a row requested no title *(v1.13.2+)* |
+| No new titles since … | Discovery is on, but no run finished successfully for 26 hours. Not while `DRY_RUN` is on *(v1.13.2+)* |
+| The nightly search asked for nothing | Discovery is on, and three good runs in a row requested no title. Not while `DRY_RUN` is on *(v1.13.2+)* |
 | … has not answered for 3 hours | Sonarr, Radarr, Jellyfin, SABnzbd or Seerr cannot be reached or refuses the API key; you also hear when it works again *(v1.13.2+)* |
 | The playback check hangs | The loop had to be restarted twice within a day, or is switched off *(v1.13.2+)* |
 

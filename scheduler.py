@@ -958,7 +958,11 @@ def main():
 
     # Create the newer tables once, before any thread or child could want them.
     try:
-        db.connect().close()
+        conn = db.connect()
+        try:
+            db.prune(conn)
+        finally:
+            conn.close()
     except Exception as e:
         log.error(f"Could not prepare the database: {e}")
 

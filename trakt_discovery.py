@@ -2037,6 +2037,11 @@ def discover_content(conn):
     # Fetch watch history to skip already-watched content
     watched_ids = fetch_watched_ids(conn)
     _no_history[0] = all(watched_ids.get(mt) is None for mt in media_types)
+    if _no_history[0]:
+        # Nothing can be requested without knowing what was watched, so the lists
+        # and the AI are not asked either.
+        log.error("The watched history could not be read; nothing is requested this time")
+        return 0
 
     if TRAKT_CROSS_LIST_PRIORITY:
         _discover_two_pass(conn, media_types, type_limits, type_counts, watched_ids)
@@ -2526,6 +2531,9 @@ def main():
     os.umask(0o007)
     args = [a for a in sys.argv[1:] if a != "--dry-run"]  # the flag is handled by webui/overlay.py
     command = args[0] if args else "discover"
+    if "--dry-run" in sys.argv[1:] and command in ("auth", "reauth", "reset"):
+        print(f"'{command}' has no dry run: it always changes the stored data. Nothing was done.")
+        sys.exit(1)
 
     conn = init_db()
     try:

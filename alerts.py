@@ -29,12 +29,14 @@ log = logging.getLogger("alerts")
 MAX_PER_DAY = 6                        # over all keys; the "works again" messages do not count
 RETRY_AFTER = timedelta(hours=1)       # when no channel could deliver
 DISCOVERY_SILENT = timedelta(hours=26)
+GAP = timedelta(hours=1)               # ticks come every 15 minutes
 SERVICE_SILENT = timedelta(hours=3)    # longer than a nightly restart of the server
 EMPTY_RUNS = 3
 PROBE_SECONDS = 5
 
 SENT_KEY = "alerts.sent"               # times of the alerts of the last 24 hours
 SINCE_KEY = "alerts.since"             # first tick ever: the clock while no run is recorded yet
+TICK_KEY = "alerts.last-tick"          # to see for how long nobody looked
 OFF_KEY = "alerts.discovery-off"       # last tick that found the nightly search switched off
 
 
@@ -477,6 +479,23 @@ def _check_playback(conn, playback, now):
            now=now)
 
 
+def _after_a_gap(conn, now):
+    """Time in which nobody looked (server off, another version running) is not
+    time in which something was down. Troubles already reported stay as they are."""
+    last = db.get_state(conn, TICK_KEY)
+    db.set_state(conn, TICK_KEY, db.iso(now))
+    if not last or last > db.iso(now - GAP):
+        return
+    for service in SERVICES:
+        known = db.get_state(conn, f"service:{service[0]}") or {}
+        if known.get("down") and db.get_state(conn, f"alert:service-{service[0]}") is None:
+            db.set_state(conn, f"service:{service[0]}", {**known, "down": db.iso(now)})
+    # Only after a long gap: a server that is off every night at the time of the
+    # search would otherwise start this clock again each day and never be told.
+    if last <= db.iso(now - DISCOVERY_SILENT) and db.get_state(conn, "alert:discovery-silent") is None:
+        db.set_state(conn, OFF_KEY, db.iso(now))
+
+
 def tick(conn, api, playback=None, now=None):
     """Look for silent stops. Called every 15 minutes by the scheduler's
     watchdog thread. Never raises.
@@ -485,7 +504,8 @@ def tick(conn, api, playback=None, now=None):
     playback  {"restarts": [iso times], "disabled": bool, "step": str | None}
     """
     now = now or datetime.now(timezone.utc)
-    checks = [("playback", _check_playback, (conn, playback, now)),
+    checks = [("last tick", _after_a_gap, (conn, now)),
+              ("playback", _check_playback, (conn, playback, now)),
               ("discovery", _check_discovery, (conn, now))]
     checks += [(service[0], _check_service, (conn, api, now, *service)) for service in SERVICES]
     for name, check, args in checks:
