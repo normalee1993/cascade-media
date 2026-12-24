@@ -585,6 +585,7 @@ Defaults and meaning are in the [README table](./README.md#environment-variables
 | AI discovery | `GEMINI_API_KEY`, `AI_MODEL`, `AI_WEB_SEARCH`, `AI_HISTORY_ITEMS`, `AI_SUGGESTIONS_MULTIPLIER`, `AI_TIMEOUT_SECONDS`, `AI_MIN_RATING`, `AI_MIN_VOTES` | `trakt_discovery.py` |
 | Taste profile | `AI_PROFILE`, `AI_PROFILE_JELLYFIN_USER`, `AI_PROFILE_HALF_LIFE_DAYS` | `trakt_discovery.py`, `taste_profile.py` |
 | Favorites | `FAVORITES_ENABLED`, `FAVORITES_DRY_RUN`, `FAVORITES_FROM_PROFILE`, `FAVORITES_TO_PROFILE`, `FAVORITES_TAG`, `FAVORITES_TAG_SERIES`, `FAVORITES_SAB_PRIORITY`, `FAVORITES_CHECK_INTERVAL_SECONDS`, `FAVORITES_JELLYFIN_USER_IDS` | `favorites.py` |
+| What stays | `KEEP_MODE`, `KEEP_STAR_THRESHOLD`, `KEEP_MANAGE_PROFILES`, `MAINTAINERR_URL` | `keep.py`, `trakt_ratings.py`, `maintainerr.py` |
 | Alerts | `ALERT_WEBHOOK_URL`, `ALERT_EMAIL_TO`, `ALERT_EMAIL_FROM`, `ALERT_EMAIL_SUBJECT_PREFIX`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_USE_TLS` | `alerts.py`, `trakt_discovery.py` |
 
 Not on the settings page, because they shape the container or are only meant for tests and rescue work:
@@ -742,6 +743,38 @@ id INTEGER PRIMARY KEY, job TEXT, subject TEXT, started_at TEXT, finished_at TEX
 ok INTEGER, dry_run INTEGER, detail TEXT
 -- job: "discovery"
 -- detail: JSON with counts and short reasons, never titles or names, e.g. {"requested": 4}
+```
+
+**`trakt_ratings`** (v1.14.0) - The stars and thumbs of the connected Trakt account. Owner: `trakt_ratings.py`
+```sql
+media_type TEXT ('movie' | 'show'), trakt_id INTEGER, tmdb_id INTEGER, tvdb_id INTEGER, title TEXT,
+rating INTEGER, rated_at TEXT,           -- what Trakt says now; NULL once the star is removed
+is_thumb INTEGER,                        -- 1 = sent by a streaming app, never decides anything
+hand_rating INTEGER, hand_rated_at TEXT, -- newest star given by hand; a thumb never overwrites it
+gone_since TEXT, changed_at TEXT
+PRIMARY KEY (media_type, trakt_id)
+```
+
+**`keep_signals`** (v1.14.0) - Hearts per account and `favorites` tags written by hand. Owner: `keep.py`
+```sql
+media_type TEXT, ext_id INTEGER,         -- TMDB id of a movie, TVDB id of a show
+source TEXT ('heart' | 'tag'), account TEXT (Jellyfin user id | 'hand'),
+state TEXT,                              -- 'on' | 'missing' | 'removing' | 'gone' | 'off'
+since TEXT, gone_since TEXT, seen_at TEXT
+PRIMARY KEY (media_type, ext_id, source, account)
+```
+
+**`keep_titles`** (v1.14.0) - What was decided about a title and whether it is done. Owner: `keep.py`
+```sql
+media_type TEXT, ext_id INTEGER, arr_id INTEGER, title TEXT,
+verdict TEXT,                            -- 'keep' | 'leave_early' | 'protection_off' | 'none'
+reason TEXT, kept_since TEXT, decided_at TEXT,
+applied_at TEXT,                         -- NULL = still to be written to Radarr/Sonarr
+tag_owner TEXT ('container' | 'hand' | 'released'),
+held TEXT,                               -- why a brake holds it back
+check_after TEXT,                        -- when to look whether a kept title has left "Leaving Soon"
+attempts INTEGER, last_error TEXT
+PRIMARY KEY (media_type, ext_id)
 ```
 Index: `ix_job_runs_job` on `(job, started_at)`.
 

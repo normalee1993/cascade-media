@@ -465,6 +465,10 @@ All configuration is done via the `.env` file (see `.env.example` for a template
 | `FAVORITES_SAB_PRIORITY` | `high` | SABnzbd priority for an upgraded movie's download: `low`, `normal`, `high`, `force`. `normal` leaves it alone; `high` and `force` only ever raise a job. A paused job is not touched. |
 | `FAVORITES_CHECK_INTERVAL_SECONDS` | `45` | How often to look for new hearts. Rides on the playback check, so values below `PLAYBACK_CHECK_INTERVAL` have no extra effect. |
 | `FAVORITES_JELLYFIN_USER_IDS` | `JELLYFIN_USER_IDS` | Comma-separated Jellyfin user IDs whose hearts count. |
+| `KEEP_MODE` | `off` | `off`, `dry-run` or `on`: stars and removed hearts decide what a cleanup tool may remove, see [What stays](#what-stays-stars-and-hearts). |
+| `KEEP_STAR_THRESHOLD` | `off` | `1` to `10`: this many stars or more keep a title, fewer let it go early. `off` = stars do nothing. |
+| `KEEP_MANAGE_PROFILES` | `false` | Keep films with a Remux file or the favorites tag on `FAVORITES_TO_PROFILE` and all others on `FAVORITES_FROM_PROFILE`. |
+| `MAINTAINERR_URL` | | Optional, no key. Maintainerr's rules run at once after a star or heart changes what stays. |
 
 ### Finding Your Seerr User ID
 

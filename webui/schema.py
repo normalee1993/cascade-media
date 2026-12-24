@@ -74,6 +74,9 @@ SECTIONS = [
               help="Optional. Needed for download priority boosts."),
             F("SABNZBD_API_KEY", "SABnzbd API key", "secret", restart=True,
               help="SABnzbd > Config > General > API Key."),
+            F("MAINTAINERR_URL", "Maintainerr URL", "url", placeholder="http://192.168.1.10:6246",
+              help="Optional, no key needed. After a star or heart changes what stays, Cascade "
+                   "runs Maintainerr's rules at once."),
         ],
     },
     {
@@ -251,9 +254,9 @@ SECTIONS = [
                    "a reasonable relaxed value."),
             F("AI_PROFILE", "Statistical taste profile", "bool", "false",
               help="Adds locally computed taste statistics to the prompt."),
-            F("AI_PROFILE_JELLYFIN_USER", "Profile Jellyfin user", "text",
-              help="Display name or GUID whose play state feeds binges and favourites. "
-                   "Empty = Trakt and TMDB signals only."),
+            F("AI_PROFILE_JELLYFIN_USER", "Whose Trakt account this is", "text",
+              help="Jellyfin name or ID of the person behind the Trakt sign-in. Their plays feed "
+                   "the taste profile, and a low star takes off only their heart. Empty = nobody."),
             F("AI_PROFILE_HALF_LIFE_DAYS", "Recency half-life (days)", "int", "90", min=1,
               help="A watch this many days ago counts half as much as one today."),
         ],
@@ -291,6 +294,24 @@ SECTIONS = [
                    "values below that interval have no extra effect."),
             F("FAVORITES_JELLYFIN_USER_IDS", "Jellyfin user IDs", "list", restart=True,
               help="Whose hearts count (user UUIDs). Empty = the same users as under Connections."),
+        ],
+    },
+    {
+        "id": "keep", "title": "What stays",
+        "intro": "Stars on Trakt (or in Infuse) and hearts in Jellyfin decide which titles your "
+                 "cleanup tool may remove. The newest one wins. Uses the profiles and the tag "
+                 "under Favorites. Thumbs from streaming apps never count, and stars given "
+                 "before you switch this on do nothing.",
+        "fields": [
+            F("KEEP_MODE", "Stars and removed hearts", "select", "off", choices=["off", "dry-run", "on"],
+              help="Start with dry-run and read the log. On: a high star keeps a title, a low one "
+                   "lets it go early, and a heart you take off ends its protection."),
+            F("KEEP_STAR_THRESHOLD", "Stars that keep a title", "select", "off",
+              choices=["off"] + [str(n) for n in range(1, 11)],
+              help="This many stars or more keep a title; fewer let it go early. Off = stars do nothing."),
+            F("KEEP_MANAGE_PROFILES", "Keep every film on the right profile", "bool", "false",
+              help="Films with a Remux file or a favorites tag go to the \"to\" profile, all others "
+                   "to the \"from\" profile. Films on any other profile are left alone."),
         ],
     },
     {
