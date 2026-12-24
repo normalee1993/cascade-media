@@ -1109,6 +1109,21 @@ class LettingGoTests(KeepCase):
                 self.loop(2)
                 self.assertLeaving(ext)
 
+    def test_a_number_that_can_not_be_read(self):
+        """The owner of the key may be a person, and must not stand in for a typing error."""
+        self.set(SEERR_USER_ID="3 # the container")
+        self.home.film(1001, BOT)
+        self.home.heart(ANNA, 1001)
+        self.home.film(1002, BOT)
+        self.switch_on()
+        self.star(1001, 1)
+        self.star(1002, 9)
+        self.loop(20)
+        self.assertNotIn("leave-early", self.marks(1001))
+        self.assertKept(1002, "stars still keep")
+        self.assertIn(("fail", "Keep requests"), [line[:2] for line in keep.validation_report()])
+        self.assertIn("SEERR_USER_ID", " ".join(line[2] for line in keep.validation_report()))
+
     def test_a_tag_with_another_name(self):
         self.set(FAVORITES_TAG="loved")
         self.home.film(1001, BOT)
@@ -1331,6 +1346,27 @@ class HeartTests(KeepCase):
         self.assertKept(1001)
         self.assertEqual(self.home.hearts(1001), ["Anna"])
 
+    def test_a_new_heart_does_not_wait_for_the_old_one(self):
+        """The pause after a heart that could not be taken off is about letting go, not about keeping."""
+        for wish in ("heart", "star"):
+            with self.subTest(wish):
+                self.move_in()
+                self.others(1002, 1003)
+                self.home.film(1001, BOT)
+                self.home.heart(ANNA, 1001)
+                self.switch_on()
+                self.home.vanish(1001)
+                self.star(1001, 2)
+                self.loop(2)
+                self.assertLeaving(1001)
+                self.home.come_back(1001)
+                if wish == "heart":
+                    self.home.jellyfin.hearts.add((BEN, "film-1001-new"))
+                else:
+                    self.star(1001, 10)
+                self.loop(2)
+                self.assertKept(1001)
+
     def test_a_heart_on_something_without_a_number(self):
         """Nobody can tell which title it protects, so the title it may be on stays."""
         for ext in (1001, 1002, 5001, 5002):
@@ -1515,8 +1551,6 @@ class TagTests(KeepCase):
         self.assertKept(1001, "a newer signal counts again")
         self.assertKept(5001, "a newer signal counts again")
 
-
-# ------------------------------------------------------------ reads that fail
     def test_it_survives_a_heart_that_came_at_the_same_time(self):
         """The tag was there first, but nobody had noticed it when the heart came."""
         for enabled in ("true", "false"):
@@ -1585,6 +1619,235 @@ class TagTests(KeepCase):
         self.assertNotIn("loved", self.marks(1001), "after that a removal by hand counts again")
 
 
+class NewNameTests(KeepCase):
+    """FAVORITES_TAG is changed while titles carry the old name."""
+
+    def rename(self, name):
+        self.set(FAVORITES_TAG=name)
+        self.restart()
+
+    def down(self, *services):
+        self.home.before = lambda call: DOWN if call.service in services else None
+
+    def test_held_titles_stay_held_and_get_it_too(self):
+        for way in ("stars before", "stars at the same moment"):
+            with self.subTest(way):
+                self.move_in()
+                self.set(FAVORITES_TAG="favorites")
+                films = range(1001, 1013)
+                for ext in films:
+                    self.home.film(ext, HERS if ext % 2 else HIS)
+                    self.home.heart(ANNA, ext)
+                self.switch_on()
+                for ext in films:
+                    self.star(ext, 2)
+                if way == "stars before":
+                    self.loop(5)
+                self.rename("loved")
+                self.loop(40)
+                self.assertEqual([self.marks(ext) for ext in films], [{"favorites", "loved"}] * 12)
+                self.assertEqual([self.home.hearts(ext) for ext in films], [["Anna"]] * 12)
+                self.assertEqual({self.decided(ext)["held"] for ext in films}, {"leaving"})
+                self.command("confirm")
+                self.loop(5)
+                self.assertEqual([self.marks(ext) for ext in films], [{"leave-early"}, set()] * 6)
+
+    def test_there_and_back_before_it_was_done(self):
+        self.set(KEEP_MANAGE_PROFILES="true")
+        for ext in (1001, 1002, 1003):
+            self.home.film(ext, BOT)
+        self.home.heart(ANNA, 1003)
+        self.home.show(5001, BOT)
+        self.switch_on()
+        self.rename("loved")
+        self.down("sonarr")
+        self.home.heart(BEN, 1001)
+        self.star(1002, 9)
+        self.loop(20, tolerate=True)
+        self.assertEqual([self.marks(1001), self.marks(1002)], [{"loved"}] * 2)
+        self.rename("favorites")
+        self.loop(40)
+        self.assertEqual([self.marks(ext) for ext in (1001, 1002, 1003)], [{"favorites", "loved"}] * 3)
+        self.assertEqual([self.home.profile(ext) for ext in (1001, 1002, 1003)], [BEST] * 3)
+        self.assertEqual({self.decided(ext)["tag_owner"] for ext in (1001, 1002, 1003)}, {"container"})
+
+    def test_one_title_that_does_not_take_it(self):
+        self.set(KEEP_MANAGE_PROFILES="true")
+        for ext in (1001, 1002):
+            self.home.film(ext, BOT)
+            self.home.heart(ANNA, ext)
+        self.switch_on()
+        self.rename("loved")
+        broken = self.home.radarr.by_ext(1002)["id"]
+        self.home.before = lambda call: Answer(500, {}) if call.method == "PUT" and broken in (
+            call.kwargs.get("json") or {}).get("movieIds", []) else None
+        self.loop(30, tolerate=True)
+        self.assertEqual([self.marks(1001), self.marks(1002)], [{"favorites", "loved"}, {"favorites"}])
+        self.assertEqual(self.home.profile(1002), BEST, "it still counts as kept")
+        self.home.before = None
+        self.loop(3)
+        self.assertEqual(self.marks(1002), {"favorites", "loved"})
+
+    def test_a_low_star_after_it(self):
+        """The old name says nothing about who asked for the film, and it does not come back as a wish."""
+        self.home.film(1001, BOT)
+        self.home.heart(ANNA, 1001)
+        self.switch_on()
+        self.rename("loved")
+        self.loop(20)
+        self.star(1001, 1)
+        self.loop(5)
+        self.assertLeaving(1001)
+        self.rename("favorites")
+        self.loop(20)
+        self.assertLeaving(1001)
+
+    def test_a_dry_run_only_looks(self):
+        self.home.film(1001, BOT)
+        self.home.heart(ANNA, 1001)
+        self.home.film(1002, BOT, "favorites")
+        self.switch_on()
+        self.set(KEEP_MODE="dry-run", FAVORITES_ENABLED="false")
+        self.rename("loved")
+        before = self.home.everything()
+        out = self.loop(5)
+        self.assertEqual([out["kept"], out["released"], self.home.everything() == before], [[], [], True])
+        self.set(KEEP_MODE="on")
+        self.loop(3)
+        self.assertEqual([self.marks(1001), self.marks(1002)], [{"favorites", "loved"}] * 2)
+
+
+class WhoseTagTests(KeepCase):
+    """A tag somebody wrote by hand is never taken for ours, and ours never for theirs."""
+
+    def test_written_while_the_heart_can_not_come_off(self):
+        for asked in (BOT, HIS):
+            with self.subTest(asked):
+                self.move_in()
+                self.others(1002, 1003)
+                self.home.film(1001, asked)
+                self.home.heart(ANNA, 1001)
+                self.switch_on()
+                self.home.vanish(1001)
+                self.star(1001, 2)
+                self.loop(5)
+                self.assertNotIn("favorites", self.marks(1001))
+                self.home.tag(1001, "favorites")
+                self.loop(60)
+                self.assertKept(1001)
+                self.home.come_back(1001)
+                self.loop(40)
+                self.assertKept(1001)
+
+    def test_a_crash_right_after_our_tag_came_off(self):
+        self.others(1002, 1003)
+        self.home.film(1001, BOT)
+        self.home.heart(ANNA, 1001)
+        self.switch_on()
+        self.home.vanish(1001)
+        self.star(1001, 2)
+
+        def crash(call):
+            if call.method == "PUT" and call.kwargs["json"].get("applyTags") == "remove":
+                raise Crash()
+
+        self.home.after = lambda call, answer=None: crash(call)
+        with contextlib.suppress(Crash):
+            self.loop(5)
+        self.assertNotIn("favorites", self.marks(1001))
+        self.restart()
+        self.loop(20)
+        self.home.tag(1001, "favorites")
+        self.loop(40)
+        self.assertKept(1001)
+
+    def test_under_a_heart_the_hearts_job_never_handles(self):
+        self.set(KEEP_MODE="off", FAVORITES_TAG_SERIES="false", FAVORITES_FROM_PROFILE="", FAVORITES_TO_PROFILE="")
+        self.others(1002, 1003, 1004)
+        self.home.show(5001, BOT, "favorites")
+        self.home.film(1001, HIS, "favorites")
+        self.home.heart(ANNA, 5001)
+        self.home.heart(ANNA, 1001)
+        self.loop(5)
+        self.set(KEEP_MODE="on")
+        self.loop(20)
+        self.home.unheart(ANNA, 5001)
+        self.loop(90)
+        self.home.unheart(ANNA, 1001)
+        self.loop(90)
+        self.assertKept(5001)
+        self.assertKept(1001)
+
+    def test_ours_although_the_check_after_it_failed(self):
+        """Found again on the next try, it is still our own tag, and goes with the heart."""
+        for enabled in ("off", "on"):
+            with self.subTest(keep=enabled):
+                self.move_in()
+                self.set(KEEP_MODE="on")
+                self.others(1002, 1003, 1004)
+                self.home.film(1001, BOT, profile=BEST)
+                self.home.show(5001, BOT)
+                self.switch_on()
+                self.set(KEEP_MODE=enabled)
+                written = set()
+
+                def fault(call):
+                    if call.method == "PUT":
+                        written.add(call.service)
+                    elif call.service in written and re.search(r"/(movie|series)/[0-9]+$", call.path):
+                        written.discard(call.service)
+                        return DOWN
+                    return None
+
+                self.home.before = fault
+                self.home.heart(ANNA, 1001)
+                self.home.heart(ANNA, 5001)
+                self.loop(2, tolerate=True)
+                self.home.before = None
+                self.loop(20)
+                self.assertKept(1001)
+                self.assertKept(5001)
+                self.assertEqual(favorites.found_tags(self.conn), [])
+                self.set(KEEP_MODE="on")
+                self.loop(20)
+                self.home.unheart(ANNA, 1001)
+                self.loop(90)
+                self.home.unheart(ANNA, 5001)
+                self.loop(90)
+                self.assertEqual([self.marks(1001), self.marks(5001)], [set(), set()])
+
+    def test_an_old_note_says_nothing(self):
+        """The heart was gone before a second try, so nobody knows whose tag it is a day later."""
+        self.set(KEEP_MODE="off")
+        self.others(1002, 1003, 1004)
+        self.home.show(5001, BOT)
+        self.loop(1)
+        self.home.heart(ANNA, 5001)
+        self.home.before = lambda call: DOWN if call.method == "PUT" else None
+        self.loop(2, tolerate=True)
+        self.home.before = None
+        self.home.unheart(ANNA, 5001)
+        self.loop(3, minutes=60)
+        self.home.tag(5001, "favorites")
+        self.set(KEEP_MODE="on")
+        self.loop(20)
+        self.home.heart(ANNA, 5001)
+        self.loop(20)
+        self.home.unheart(ANNA, 5001)
+        self.loop(90)
+        self.assertKept(5001)
+
+    def test_no_note_is_left_behind(self):
+        self.home.film(1001, BOT)
+        self.home.film(1002, BOT, profile=BEST)
+        self.home.show(5001, BOT)
+        for ext in (1001, 1002, 5001):
+            self.home.heart(ANNA, ext)
+        self.loop(3)
+        self.assertEqual(favorites.writing_tags(self.conn), set())
+
+
+# ------------------------------------------------------------ reads that fail
 class FailedReadTests(KeepCase):
     def build(self):
         self.home.film(1001, BOT)
@@ -2141,6 +2404,18 @@ class GuardTests(KeepCase):
                 self.set(**{name: right})
                 self.loop(3)
                 self.assertKept(1002)
+
+    def test_the_commands_name_a_setting_that_can_not_be_read(self):
+        self.home.film(1001, BOT)
+        self.switch_on()
+        self.star(1001, 9)
+        self.loop(3)
+        self.set(KEEP_STAR_THRESHOLD="8 stars")
+        said = self.command("preview")
+        self.assertEqual(self.exit_code, 1)
+        self.assertIn("KEEP_STAR_THRESHOLD", said)
+        self.assertNotIn("Example Film 1001", said)
+        self.assertIn("KEEP_STAR_THRESHOLD", self.command("status"))
 
     def test_capital_letters_are_no_mistake(self):
         self.set(KEEP_MODE="ON")

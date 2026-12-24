@@ -75,7 +75,7 @@ Cost: an idle check is one small Jellyfin request per tracked user every `FAVORI
 
 Off by default (`KEEP_MODE`). A cleanup tool such as [Maintainerr](https://maintainerr.info) removes titles nobody watched. With this switched on, your stars and hearts decide which titles it may take. **The container never deletes media itself**; it only writes two tags, `favorites` and `leave-early`.
 
-Stars are read from the connected Trakt account every 15 minutes. Infuse sends its star ratings there, so a star given on the TV counts.
+Stars are read from the connected Trakt account after every poll, so every 15 minutes by default (`RUN_INTERVAL_MINUTES`). Infuse sends its star ratings there, so a star given on the TV counts.
 
 | What you do | Movie | Show |
 |---|---|---|
@@ -90,10 +90,10 @@ Stars are read from the connected Trakt account every 15 minutes. Infuse sends i
 - **A `favorites` tag you write or remove by hand** in Radarr or Sonarr counts too. It is noticed within 15 minutes, and a removed one stays off until a newer heart or star.
 - **Thumbs from streaming apps never count.** Trakt stores them as 3, 7 or 10 at exactly midnight.
 - **Stars given before you switched it on do nothing.** `python /app/keep.py old-stars` lists the titles with an old high star, so you can heart what should stay.
-- **A heart Jellyfin can't identify** (the title has no TMDB or TVDB number there) can't protect the title in Radarr or Sonarr. Titles it may belong to do not leave early, and `validate` names it.
-- **Renaming `FAVORITES_TAG`** while this is on writes the new tag to every title that is kept. The old tag stays on them until you delete it.
+- **A heart Jellyfin can't identify** (the title has no TMDB or TVDB number there) can't protect the title in Radarr or Sonarr. A title of the same name does not leave early, but if the names differ, the heart protects nothing until you identify the title in Jellyfin. `validate` names it.
+- **Renaming `FAVORITES_TAG`** while this is on writes the new tag to every title that carries the old one, also to those held back. The old tag stays on them until you delete it; only a title that is let go loses both. Give your cleanup tool the new name as well.
 - **Brakes:** more than 10 titles that would leave within a day, several hearts that vanish at once, or more than 10 profile moves in one go are held back until you confirm them, with one alert. Keeping a title is never held back.
-- **If something can't be read** (Jellyfin, Radarr, Sonarr or Seerr), nothing is released until it can. The same goes for a `KEEP_MODE` or `KEEP_STAR_THRESHOLD` with a typing error, and you get an alert. A wrong ID in `FAVORITES_JELLYFIN_USER_IDS` counts as such; `validate` names it.
+- **What can't be read never counts as gone.** While an account in Jellyfin can't be read, nothing is released (a wrong ID in `FAVORITES_JELLYFIN_USER_IDS` counts as such). While Radarr or Sonarr can't be read, its titles stay as they are. While Seerr or `SEERR_USER_ID` can't be read, nothing leaves early. With a typing error in `KEEP_MODE` or `KEEP_STAR_THRESHOLD` nothing changes at all, and you get an alert. `validate` names all of these.
 
 **Turning it on**
 

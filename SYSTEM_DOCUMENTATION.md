@@ -518,14 +518,14 @@ These do nothing:
 - a `favorites` tag that a person took off in Radarr or Sonarr stays off until a newer heart, star or tag.
 
 ### Safety
-- **Unknown is not "gone".** While one account, Radarr, Sonarr or Seerr can't be read, nothing is released and nothing leaves early. Keeping goes on. The same for a title whose name matches a hearted item without a TMDB or TVDB number, and for every show while a hearted episode has no known show.
+- **Unknown is not "gone".** While one Jellyfin account can't be read, nothing is released. While Radarr or Sonarr can't be read, its titles stay as they are. While Seerr or `SEERR_USER_ID` can't be read, nothing leaves early. Keeping goes on. Nothing is released either for a title whose name matches a hearted item without a TMDB or TVDB number, and for every show while a hearted episode has no known show.
 - **A setting that can't be read** (`KEEP_MODE`, `KEEP_STAR_THRESHOLD`) stops the pass with one alert. Its default is `off`, which would release what the stars keep.
-- **`FAVORITES_TAG` has a new name:** the name in use is kept in `app_state` (`keep:tag`). Until every kept title carries the new one, a missing tag does not count as taken off by hand, and no film profile is moved.
-- **A tag found by the hearts job** that it did not write itself is noted in `app_state` (`favorites:found-tag`) and counts as written by hand.
+- **`FAVORITES_TAG` has a new name:** `app_state` (`keep:tag`) knows the present name, the ones titles may still carry instead of it (`from`) and all earlier ones (`old`). A title under a name in `from` counts as protected, and the new tag is written to it before anything is decided, also if it is held back. Until that is done everywhere, no film profile is moved. Earlier names say nothing about who asked for a title, and they come off together with the present one.
+- **Whose tag it is.** The hearts job notes in `app_state` before it writes a tag (`favorites:writing-tag`, counts for an hour) and when it finds one that was there already (`favorites:found-tag`, written by hand). Once the container has taken its tag off, one that turns up later is somebody's wish (`tag_owner` = `taken`), even while a heart still has to come off.
 - **A heart is gone** after two looks at least 10 minutes apart that find the title without it. If the title itself is missing in Jellyfin (a better copy replaces it), the heart counts as `missing` and still protects. A heart that was off for even one look and is on again is a new heart with a new time.
 - **Stored first, done second.** The verdict is written to `keep_titles` before the first request, and a heart or tag the container takes off is stored as `removing` before that. So a crash never looks like something a person did, and the next pass goes on where it stopped.
 - **Protection comes first:** all new kept titles get their tag in one request; the tag that lets go comes off last.
-- **Brakes** (`keep.py confirm` lets the held ones go): more than 10 titles that would lose their place within 24 hours; two or more hearts, or all hearts of one account, gone within an hour; more than 10 profile moves in one pass; a film list of 20 or more files without a single Remux. One alert each. What is held stays held until `confirm`, also when only some of the hearts come back or a service was down in between. Keeping is never held back.
+- **Brakes** (`keep.py confirm` lets the held ones go): more than 10 titles that would lose their place within 24 hours; two or more hearts, or all hearts of one account, gone within an hour; more than 10 profile moves in one pass; a film list of 20 or more files without a single Remux. One alert each. What is held stays held until `confirm`, also when only some of the hearts come back, a service was down in between or the tag gets a new name. `undo` ends the hold of titles that would leave early; they stay protected. Keeping is never held back.
 - A title that failed is tried again after 1, 5 and then every 15 minutes, with one alert after 3 failures.
 
 ### Dry run
@@ -846,7 +846,7 @@ media_type TEXT, ext_id INTEGER, arr_id INTEGER, title TEXT,
 verdict TEXT,                            -- 'keep' | 'leave_early' | 'protection_off' | 'none'
 reason TEXT, kept_since TEXT, decided_at TEXT,
 applied_at TEXT,                         -- NULL = still to be written to Radarr/Sonarr
-tag_owner TEXT ('container' | 'hand' | 'released'),
+tag_owner TEXT ('container' | 'hand' | 'released' | 'taken'),
 held TEXT,                               -- why a brake holds it back
 check_after TEXT,                        -- when to look whether a kept title has left "Leaving Soon"
 attempts INTEGER, last_error TEXT

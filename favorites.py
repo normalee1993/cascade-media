@@ -94,6 +94,7 @@ REFS_TTL_SECONDS = 10 * 60
 ALERT_COOLDOWN_SECONDS = 24 * 3600
 
 FOUND_TAGS_KEY = "favorites:found-tag"  # app_state: [[media_type, ext_id]], see _note_found_tag()
+WRITING_TAG_KEY = "favorites:writing-tag"  # app_state: {"movie:1001": time}, see _note_writing_tag()
 
 # Per-process state. Only the single loop thread (or the CLI) touches it.
 _state = {
@@ -233,13 +234,44 @@ def _record(conn, media_type, ext_id, arr_id, title, user, action,
          searched_at, priority_state),
     )
     conn.commit()
+    _forget_writing_tag(conn, media_type, ext_id)
+
+
+def _note_writing_tag(conn, media_type, ext_id):
+    """Before the tag is written: if the process ends before the title has its row,
+    or the check fails, the tag found next time is ours and nobody else's."""
+    db.ensure_schema(conn)
+    db.set_state(conn, WRITING_TAG_KEY,
+                 {**(db.get_state(conn, WRITING_TAG_KEY) or {}), f"{media_type}:{int(ext_id)}": _now_iso()})
+
+
+def _forget_writing_tag(conn, media_type, ext_id):
+    if (media_type, int(ext_id)) in _writing_notes(conn):
+        notes = db.get_state(conn, WRITING_TAG_KEY)
+        del notes[f"{media_type}:{int(ext_id)}"]
+        db.set_state(conn, WRITING_TAG_KEY, notes)
+
+
+def _writing_notes(conn):
+    row = _query(conn, "SELECT value FROM app_state WHERE key=?", (WRITING_TAG_KEY,))
+    return {(name.split(":")[0], int(name.split(":")[1])): at
+            for name, at in (json.loads(row[0][0]) if row else {}).items()}
+
+
+def writing_tags(conn):
+    """{(media_type, ext_id)} of the titles whose tag was being written within the last
+    hour. The hearts job tries again every pass, so an older note is from a heart that
+    is gone, and a tag there may be anybody's."""
+    hour_ago = datetime.now(timezone.utc) - timedelta(hours=1)
+    return {key for key, at in _writing_notes(conn).items() if datetime.fromisoformat(at) > hour_ago}
 
 
 def _note_found_tag(conn, media_type, ext_id, info):
     """The title had the tag before its heart was handled, so a person wrote it.
     keep.py asks for this later; its own calls (with a "why") don't count."""
     found = found_tags(conn)
-    if "why" not in info and [media_type, ext_id] not in found:
+    if "why" not in info and [media_type, ext_id] not in found and \
+            (media_type, int(ext_id)) not in writing_tags(conn):
         db.ensure_schema(conn)
         db.set_state(conn, FOUND_TAGS_KEY, found + [[media_type, ext_id]])
 
@@ -269,6 +301,7 @@ def forget(conn, media_type, ext_id):
     if _query(conn, "SELECT 1 FROM favorite_items WHERE media_type=? AND ext_id=?", (media_type, ext_id)):
         conn.execute("DELETE FROM favorite_items WHERE media_type=? AND ext_id=?", (media_type, ext_id))
         conn.commit()
+    _forget_writing_tag(conn, media_type, ext_id)
     found = found_tags(conn)
     if [media_type, ext_id] in found:
         db.set_state(conn, FOUND_TAGS_KEY, [key for key in found if key != [media_type, ext_id]])
@@ -499,6 +532,7 @@ def process_movie(conn, tmdb_id, info, refs, dry, session=None):
             return "would_tag"
         tag_id = ensure_tag("radarr", session=session)
         if tag_id not in (movie.get("tags") or []):
+            _note_writing_tag(conn, "movie", tmdb_id)
             ma.radarr_put("/movie/editor", {
                 "movieIds": [movie_id], "tags": [tag_id], "applyTags": "add",
             }, session=session)
@@ -519,7 +553,9 @@ def process_movie(conn, tmdb_id, info, refs, dry, session=None):
         return "would_upgrade"
 
     tag_id = ensure_tag("radarr", session=session)
-    if tag_id in (movie.get("tags") or []) and not unfinished:
+    if tag_id not in (movie.get("tags") or []):
+        _note_writing_tag(conn, "movie", tmdb_id)
+    elif not unfinished:
         _note_found_tag(conn, "movie", tmdb_id, info)
     # One atomic call: profile + tag + monitored. The editor endpoint only
     # touches the fields it is given, so nothing else on the movie can be
@@ -706,6 +742,7 @@ def process_series(conn, tvdb_id, info, dry, session=None):
         return "would_tag"
     tag_id = ensure_tag("sonarr", session=session)
     if tag_id not in (show.get("tags") or []):
+        _note_writing_tag(conn, "series", tvdb_id)
         ma.sonarr_put("/series/editor", {
             "seriesIds": [show["id"]], "tags": [tag_id], "applyTags": "add",
         }, session=session)

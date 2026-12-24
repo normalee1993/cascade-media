@@ -93,7 +93,7 @@ SCHEMA = (
     #   verdict      'keep' | 'leave_early' | 'protection_off' | 'none'
     #   kept_since   when it was last kept; read by queue_guard from v1.17.0 on
     #   applied_at   NULL = still to be written to Radarr/Sonarr
-    #   tag_owner    who wrote the favorites tag: 'container' | 'hand' | 'released' (somebody took ours off)
+    #   tag_owner    who wrote the favorites tag: 'container' | 'hand' | 'released' (somebody took ours off) | 'taken' (we took ours off)
     #   held         why a brake holds it back, NULL = not held
     #   check_after  when to look whether a kept title has left "Leaving Soon", NULL = done
     ("keep_titles", """

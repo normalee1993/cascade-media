@@ -110,7 +110,7 @@ def seerr_numbers(api, session=None):
 
     The container's number is SEERR_USER_ID, or the owner of the API key when
     that is 0 or empty."""
-    if not (api.SEERR_URL and api.SEERR_API_KEY):
+    if not (api.SEERR_URL and api.SEERR_API_KEY) or settings.problem("SEERR_USER_ID"):
         return None
     people = _cached("seerr-people", "The users of Seerr", lambda: _seerr_people(api))
     if people is None:
