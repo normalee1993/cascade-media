@@ -23,8 +23,8 @@ import scheduler  # noqa: E402
 import trakt_discovery  # noqa: E402
 
 AUTO, REMUX, OTHER = 10, 9, 4
-USER = "5e2b20b33b024a7f8bd3e6378e8c8978"
-USER2 = "012b92086ae14c2e918ae76cf2d43d0a"
+USER = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+USER2 = "0f1e2d3c4b5a69788796a5b4c3d2e1f0"
 
 
 def _jf_movie(name, tmdb, jf_id=None):
@@ -53,7 +53,7 @@ class FakeStack:
         self.sab_set = []     # (nzo_id, priority)
         self.favs = {}        # user id -> list of jellyfin items
         self.jf_items = {}    # jellyfin id -> item (for Ids= lookups)
-        self.names = {USER: "AzureAperture", USER2: "JesseMable"}
+        self.names = {USER: "HomeUser", USER2: "OtherUser"}
         self.writes = []      # (app, verb, endpoint, data)
         self.fail = set()     # endpoints/keys that raise
         self.editor_noop = False
@@ -680,7 +680,7 @@ class Validation(FavoritesTestCase):
         self.assertEqual(self.stack.writes, [])  # the tag is NOT created by validate
         detail = dict((label, d) for _, label, d in report)
         self.assertIn("will be created", detail["Favorites tag (Radarr)"])
-        self.assertIn("AzureAperture", detail["Favorites users"])
+        self.assertIn("HomeUser", detail["Favorites users"])
 
     def test_bad_profile_user_and_priority_are_flagged(self):
         with patch.object(favorites, "FAVORITES_TO_PROFILE", "Nope"), \

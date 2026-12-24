@@ -1,8 +1,15 @@
 .git
+.github/
+.claude/
 .env
 data/
 notes/
 CLAUDE.md
+AGENTS.md
+tests/
+docs/
+templates/
+**/__pycache__/
 STATUS.md
 reset-and-rebuild.sh
 verify-database.sh

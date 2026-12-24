@@ -212,10 +212,10 @@ class JellyfinUserResolutionTests(unittest.TestCase):
         m.assert_not_called()
 
     def test_name_resolves_case_insensitively(self):
-        users = [{"Name": "AzureAperture", "Id": "abc123"}]
+        users = [{"Name": "HomeUser", "Id": "abc123"}]
         with patch.object(taste_profile, "_jellyfin_get", return_value=users):
             self.assertEqual(
-                taste_profile.resolve_jellyfin_user("http://jf", "k", "azureaperture"),
+                taste_profile.resolve_jellyfin_user("http://jf", "k", "homeuser"),
                 "abc123")
 
     def test_unknown_name_returns_none(self):

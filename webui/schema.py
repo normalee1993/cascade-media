@@ -80,7 +80,7 @@ SECTIONS = [
             F("WATCH_THRESHOLD", "Watch threshold", "float", "0.75", min=0, max=1, restart=True,
               help="Share of a season that must be watched before the next one unlocks "
                    "(0.75 = 75%)."),
-            F("NEW_SERIES_LOOKBACK_HOURS", "New series lookback (hours)", "int", "24", min=1, restart=True,
+            F("NEW_SERIES_LOOKBACK_HOURS", "New series lookback (hours)", "int", "48", min=1, restart=True,
               help="How far back each poll looks for newly added series."),
             F("INPROGRESS_BOOST_WINDOW_DAYS", "In-progress boost window (days)", "int", "7", min=0, restart=True,
               help="A new episode of a season someone played within this many days is bumped "

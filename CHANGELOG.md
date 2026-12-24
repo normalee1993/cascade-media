@@ -151,7 +151,7 @@ Statistical taste profile for AI discovery: a locally computed, recency-weighted
 
 ### Notes
 - SemVer: MINOR — inert unless `AI_PROFILE=true`; profile failure of any kind degrades to the profile-less prompt with a warning.
-- Verified via isolated DRY_RUN: profile computed from 200 titles + AzureAperture's Jellyfin state; genre lift renders (`crime 1.7× vs trending`); no negative-backlog line; all suggestion slots filled.
+- Verified via isolated DRY_RUN: profile computed from 200 titles + the user's Jellyfin state; genre lift renders (`crime 1.7× vs trending`); no negative-backlog line; all suggestion slots filled.
 - 243 unit tests pass (34 new across both PRs).
 
 ## [v1.9.0] - 2026-07-14

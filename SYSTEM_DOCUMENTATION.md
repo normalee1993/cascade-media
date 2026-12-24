@@ -231,7 +231,7 @@ TV show download lifecycle: initial setup, watch progress monitoring, playback d
 | `SABNZBD_API_KEY` | "" | SABnzbd API key |
 | `JELLYFIN_USER_IDS` | [] | Comma-separated Jellyfin UUIDs |
 | `WATCH_THRESHOLD` | 0.75 | Season watch % to trigger unlock (0-1) |
-| `NEW_SERIES_LOOKBACK_HOURS` | 24 | Hours to scan for new series |
+| `NEW_SERIES_LOOKBACK_HOURS` | 48 | Hours to scan for new series |
 | `SABNZBD_QUEUE_WAIT_SECONDS` | 120 | Wait for downloads to appear in queue |
 | `DB_PATH` | /data/media_automation.db | Database location |
 | `DRY_RUN` | false | Log without making changes: no Sonarr/Seerr writes or queue deletes, and no DB state (claims, done, unlocked) |

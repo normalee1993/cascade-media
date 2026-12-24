@@ -84,7 +84,7 @@ if not 0 < WATCH_THRESHOLD <= 1:
     WATCH_THRESHOLD = 0.75
 
 # How far back to look for newly added series (in hours)
-NEW_SERIES_LOOKBACK_HOURS = get_int_env("NEW_SERIES_LOOKBACK_HOURS", 24)
+NEW_SERIES_LOOKBACK_HOURS = get_int_env("NEW_SERIES_LOOKBACK_HOURS", 48)
 
 # A processed_series row stuck in 'in_progress' beyond this many minutes is
 # considered abandoned (the owning subprocess crashed or was killed mid-setup)

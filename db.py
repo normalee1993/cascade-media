@@ -1,0 +1,208 @@
+"""Shared database helpers for the modules added from v1.13.2 on.
+
+The older tables stay where they were created (media_automation.init_db,
+trakt_discovery.init_db, favorites.ensure_schema). Every newer table is listed
+in SCHEMA below, one block per release with its owner module: only the owner
+writes to a table, everybody else reads it with plain SQL.
+
+Rules that keep an older image able to open a newer database:
+  - only CREATE TABLE / INDEX / VIEW IF NOT EXISTS; never drop, rename or retype
+  - a new table instead of a new column in an old one
+  - never PRAGMA user_version: check_db_writable() reads and rewrites it
+Times are UTC ISO text with a fixed layout, so they can be compared in SQL.
+"""
+
+import contextlib
+import fcntl
+import json
+import os
+import re
+import sqlite3
+import time
+from datetime import datetime, timedelta, timezone
+
+from security_utils import tighten_file_mode
+
+SCHEMA = (
+    # ---- v1.13.2, owner: db.py ------------------------------------------
+    # Small remembered facts. Keys: "alert:<key>", "every:<key>", "once:<name>",
+    # "service:<name>", ... Values are JSON.
+    ("app_state", """
+        CREATE TABLE IF NOT EXISTS app_state (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )"""),
+    # One row per background run. `detail` holds counts and short reasons only,
+    # never titles or names.
+    ("job_runs", """
+        CREATE TABLE IF NOT EXISTS job_runs (
+            id INTEGER PRIMARY KEY,
+            job TEXT NOT NULL,
+            subject TEXT NOT NULL DEFAULT '',
+            started_at TEXT NOT NULL,
+            finished_at TEXT,
+            ok INTEGER,
+            dry_run INTEGER NOT NULL DEFAULT 0,
+            detail TEXT
+        )"""),
+    ("ix_job_runs_job", "CREATE INDEX IF NOT EXISTS ix_job_runs_job ON job_runs(job, started_at)"),
+)
+
+# What prune() deletes: (table, SQL with one ? for the cutoff time, days to keep).
+RETENTION = (
+    ("job_runs", "DELETE FROM job_runs WHERE started_at < ?", 400),
+)
+
+
+def path():
+    return os.environ.get("DB_PATH", "/data/media_automation.db")
+
+
+def iso(moment=None):
+    """UTC time as text with a fixed layout ('2026-12-24T19:40:00+00:00')."""
+    moment = moment or datetime.now(timezone.utc)
+    return moment.astimezone(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def connect(busy_ms=30000):
+    """Open the database the way init_db() does and make sure the newer tables exist."""
+    folder = os.path.dirname(path())
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+    conn = sqlite3.connect(path(), timeout=busy_ms / 1000, check_same_thread=False)
+    conn.execute(f"PRAGMA busy_timeout={int(busy_ms)}")
+    conn.execute("PRAGMA journal_mode=WAL")
+    tighten_file_mode(path())
+    ensure_schema(conn)
+    return conn
+
+
+def ensure_schema(conn):
+    """Create whatever is missing from SCHEMA. Safe when several processes start
+    together: BEGIN IMMEDIATE lets one in at a time, IF NOT EXISTS makes the
+    second a no-op. Commits an open transaction first."""
+    have = {row[0] for row in conn.execute("SELECT name FROM sqlite_master")}
+    missing = [sql for name, sql in SCHEMA if name not in have]
+    if not missing:
+        return
+    if conn.in_transaction:
+        conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        for sql in missing:
+            conn.execute(sql)
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+
+
+# ---- small remembered facts -------------------------------------------------
+def get_state(conn, key, default=None):
+    row = conn.execute("SELECT value FROM app_state WHERE key = ?", (key,)).fetchone()
+    if row is None:
+        return default
+    try:
+        return json.loads(row[0])
+    except ValueError:
+        return default
+
+
+def set_state(conn, key, obj):
+    with conn:
+        conn.execute("INSERT INTO app_state (key, value, updated_at) VALUES (?, ?, ?) "
+                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                     (key, json.dumps(obj), iso()))
+
+
+def del_state(conn, key):
+    """Forget a fact. True if it was there."""
+    with conn:
+        return conn.execute("DELETE FROM app_state WHERE key = ?", (key,)).rowcount == 1
+
+
+def claim_every(conn, key, seconds, now=None):
+    """True for exactly one caller per `seconds`, across processes and restarts."""
+    now = now or datetime.now(timezone.utc)
+    with conn:
+        cur = conn.execute(
+            "INSERT INTO app_state (key, value, updated_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at "
+            "WHERE app_state.value <= ?",
+            (f"every:{key}", json.dumps(iso(now)), iso(now), json.dumps(iso(now - timedelta(seconds=seconds)))))
+        return cur.rowcount == 1
+
+
+def once(conn, name, fn):
+    """Run fn(conn) exactly once in the life of this database, in one
+    transaction together with the note that it ran. fn must not commit.
+    Returns True if it ran now; an exception undoes everything."""
+    if conn.in_transaction:
+        conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        key = f"once:{name}"
+        if conn.execute("SELECT 1 FROM app_state WHERE key = ?", (key,)).fetchone():
+            conn.execute("ROLLBACK")
+            return False
+        fn(conn)
+        conn.execute("INSERT INTO app_state (key, value, updated_at) VALUES (?, ?, ?)",
+                     (key, json.dumps(iso()), iso()))
+        conn.execute("COMMIT")
+        return True
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+# ---- background runs --------------------------------------------------------
+def job_start(conn, job, subject="", dry_run=False):
+    """Note that a background run began. Returns its id for job_end()."""
+    with conn:
+        return conn.execute("INSERT INTO job_runs (job, subject, started_at, dry_run) VALUES (?, ?, ?, ?)",
+                            (job, subject, iso(), int(bool(dry_run)))).lastrowid
+
+
+def job_end(conn, run_id, ok, **detail):
+    """Note how it ended. `detail`: numbers and short reasons, never titles."""
+    with conn:
+        conn.execute("UPDATE job_runs SET finished_at = ?, ok = ?, detail = ? WHERE id = ?",
+                     (iso(), int(bool(ok)), json.dumps(detail) if detail else None, run_id))
+
+
+# ---- one at a time, across processes ---------------------------------------
+@contextlib.contextmanager
+def lock(name, wait=0):
+    """`with lock("x") as mine:`; mine is False if another process holds it and
+    it did not become free within `wait` seconds. The kernel frees the lock when
+    a process dies, so a crash never leaves it behind."""
+    safe = re.sub(r"[^a-z0-9-]", "-", name.lower())
+    fd = os.open(os.path.join(os.path.dirname(path()) or ".", f".lock-{safe}"),
+                 os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o660)
+    try:
+        deadline = time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                mine = True
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    mine = False
+                    break
+                time.sleep(0.1)
+        yield mine
+    finally:
+        os.close(fd)  # also releases the lock
+
+
+def prune(conn, now=None):
+    """Delete rows past their keep time. Returns {table: rows deleted}."""
+    now = now or datetime.now(timezone.utc)
+    out = {}
+    for table, sql, days in RETENTION:
+        with conn:
+            out[table] = conn.execute(sql, (iso(now - timedelta(days=days)),)).rowcount
+    return out
