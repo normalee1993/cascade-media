@@ -18,6 +18,7 @@ from unittest.mock import MagicMock, patch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import alerts  # noqa: E402
+import db  # noqa: E402
 import favorites  # noqa: E402
 import media_automation  # noqa: E402
 import scheduler  # noqa: E402
@@ -661,6 +662,63 @@ class Scheduling(FavoritesTestCase):
             stop.clear()
         self.assertEqual(calls, [1])
         self.conn = sqlite3.connect(":memory:")
+
+
+class UsedByKeep(FavoritesTestCase):
+    """What keep.py needs from this job, see docs/roadmap/v1.14.0-stars-and-hearts.md."""
+
+    def _signal(self, kind, ext_id, account, state):
+        db.ensure_schema(self.conn)
+        self.conn.execute("INSERT OR REPLACE INTO keep_signals (media_type, ext_id, source, account, state, since, seen_at) "
+                          "VALUES (?, ?, 'heart', ?, ?, '2026-12-24T12:00:00+00:00', '2026-12-24T12:00:00+00:00')",
+                          (kind, ext_id, account, state))
+        self.conn.commit()
+
+    def test_a_heart_that_is_coming_off_is_not_a_new_one(self):
+        self.stack.add_movie(101, "Example Film", 1, AUTO)
+        self.stack.add_show(7, "Example Show", 2)
+        self.stack.jf_items["jfshow"] = _jf_series("Example Show", 2, jf_id="jfshow")
+        self.stack.favs[USER] = [_jf_movie("Example Film", 1), {
+            "Name": "Episode 3", "Id": "ep3", "Type": "Episode", "SeriesId": "jfshow", "ProviderIds": {}}]
+        self._signal("movie", 1, USER, "removing")
+        self._signal("show", 2, USER, "removing")
+        self.run_pass()
+        self.assertEqual(self.stack.writes, [])
+        self._signal("movie", 1, USER, "off")  # and hearted again after that
+        self.assertEqual(self.run_pass()["upgraded"], ["Example Film"])
+
+    def test_the_heart_of_another_user_still_counts(self):
+        dashed = f"{USER[:8]}-{USER[8:]}".upper()
+        self.stack.add_movie(101, "Example Film", 1, AUTO)
+        self.stack.favs[dashed] = [_jf_movie("Example Film", 1)]
+        self._signal("movie", 1, USER, "removing")
+        with patch.object(favorites, "FAVORITES_JELLYFIN_USER_IDS", [dashed]):
+            self.assertEqual(self.run_pass()["upgraded"], [])
+        self.stack.favs[USER2] = [_jf_movie("Example Film", 1)]
+        with patch.object(favorites, "FAVORITES_JELLYFIN_USER_IDS", [dashed, USER2]):
+            self.assertEqual(self.run_pass()["upgraded"], ["Example Film"])
+
+    def test_a_forgotten_title_can_be_hearted_again(self):
+        self.stack.add_movie(101, "Example Film", 1, AUTO)
+        self.stack.favs[USER] = [_jf_movie("Example Film", 1)]
+        self.run_pass()
+        favorites.stop_waiting(self.conn, "movie", 1)
+        self.assertIsNone(self.ledger()[("movie", 1)][4])       # no download is waited for
+        self.assertEqual(self.run_pass()["tagged"], [])         # but the title still counts as handled
+        favorites.forget(self.conn, "movie", 1)
+        self.assertEqual(self.run_pass()["tagged"], ["Example Film"])
+
+    def test_a_tag_that_radarr_cleaned_up_is_made_again(self):
+        self.stack.add_movie(101, "Example Film", 1, AUTO)
+        self.stack.add_movie(102, "Example Film 2", 2, AUTO)
+        self.stack.favs[USER] = [_jf_movie("Example Film", 1)]
+        self.run_pass()
+        old = self.tag_id()
+        self.stack.radarr_tags = [{"id": 90 + n, "label": f"other-{n}"} for n in range(5)]
+        self.stack.favs[USER].append(_jf_movie("Example Film 2", 2))
+        self.run_pass()
+        self.assertNotEqual(self.tag_id(), old)
+        self.assertIn(self.tag_id(), self.stack.movies[102]["tags"])
 
 
 class Validation(FavoritesTestCase):
