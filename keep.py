@@ -95,6 +95,7 @@ def reset_state():
                   tool={},           # "movie"/"show" -> (failures, monotonic time to try again)
                   looked={},         # signal -> monotonic time Jellyfin was asked about it
                   held=set(),        # hearts the brake held in the last pass
+                  shown=set(),       # what the last dry run came to
                   retry={},          # key -> monotonic time before which we don't try again
                   profiles_at=None)
 
@@ -809,8 +810,14 @@ def _waits(p, key):
     return not p.force and _state["retry"].get(key, 0) > time.monotonic()
 
 
+def _summary_of(item):
+    return item["key"], item["verdict"], item["reason"], item["work"], item["held"]
+
+
 def _is_news(p, item):
     """False if this item only repeats what the pass before already knew."""
+    if p.dry:  # nothing is stored in a dry run, so the last pass is remembered in memory
+        return _summary_of(item) not in _state["shown"]
     if item["held"] and item["row"] and item["row"]["held"] == item["held"] and item["same"]:
         return False
     return not (item["same"] and _waits(p, item["key"]))
@@ -1247,6 +1254,7 @@ def _run_pass(p):
     p.summary["held"] = _held_names(p, items)
 
     if p.dry:
+        _state["shown"] = {_summary_of(item) for item in items}
         for item in items:
             if item["work"] and not item["held"]:
                 p.summary[{"keep": "kept", "leave_early": "leaving"}.get(item["verdict"], "released")].append(

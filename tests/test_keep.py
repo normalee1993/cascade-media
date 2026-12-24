@@ -2054,6 +2054,22 @@ class NewTitleTests(KeepCase):
         self.assertLessEqual(self.lists_read(), 2)
 
 
+    def test_quiet_passes_are_cheap_in_every_mode(self):
+        self.home.film(1001, BOT)
+        self.home.film(1002, "favorites")
+        self.home.show(5001, BOT)
+        self.home.heart(BEN, 1001)
+        self.star(5001, 2)
+        for mode in ("dry-run", "on"):  # this order: "on" stores decisions that a dry run would find
+            with self.subTest(mode):
+                self.set(KEEP_MODE=mode)
+                forget()
+                self.loop(3)
+                self.home.calls.clear()
+                self.loop(10)
+                self.assertLessEqual(self.lists_read(), 2)
+
+
 class RuleRunTests(KeepCase):
     def setUp(self):
         super().setUp()
