@@ -503,7 +503,7 @@ class WatchedItemsCacheTests(unittest.TestCase):
 
     def test_second_call_uses_cache(self):
         items = [_watched_item("show", "Severance", 2022)]
-        with patch.object(trakt_discovery, "trakt_get", return_value=items) as m:
+        with patch.object(trakt_discovery, "trakt_get_all", return_value=items) as m:
             first = trakt_discovery._fetch_watched_items(None, "show")
             second = trakt_discovery._fetch_watched_items(None, "show")
         m.assert_called_once()

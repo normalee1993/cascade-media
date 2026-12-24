@@ -677,8 +677,9 @@ PRIMARY KEY (media_type, ext_id)
 | `/oauth/device/token` | No | Poll token |
 | `/oauth/token` | No | Refresh token |
 | `/recommendations/{type}s` | Yes | Recommendations |
-| `/users/me/watchlist/{type}s` | Yes | Watchlist |
-| `/users/me/watched/{type}s` | Yes | Watch history |
+| `/users/me/watchlist/{type}s` | Yes | Watchlist (all pages) |
+| `/users/me/watched/{type}s` | Yes | Watch history (all pages) |
+| `/users/me/ratings/{type}s` | Yes | Ratings for the taste profile (all pages) |
 | `/{type}s/trending` | No | Trending |
 | `/{type}s/popular` | No | Popular |
 | `/{type}s/anticipated` | No | Anticipated |
