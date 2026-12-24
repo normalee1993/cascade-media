@@ -1684,9 +1684,75 @@ class NewNameTests(KeepCase):
         self.loop(30, tolerate=True)
         self.assertEqual([self.marks(1001), self.marks(1002)], [{"favorites", "loved"}, {"favorites"}])
         self.assertEqual(self.home.profile(1002), BEST, "it still counts as kept")
+        self.assertEqual([subject for subject, _ in self.alerts], ["Some titles did not get the new name of the tag"])
+        self.assertIn("Example Film 1002", self.alerts[0][1])
+        self.assertLess(self.lists_read(), 40, "tried again less and less often")
         self.home.before = None
-        self.loop(3)
+        self.loop(16)
         self.assertEqual(self.marks(1002), {"favorites", "loved"})
+
+    def test_a_service_that_is_not_set_up_at_the_moment(self):
+        """Its titles get the new name when it is back, and no removal by hand is read into it."""
+        self.home.film(1001, BOT)
+        self.home.show(5001, BOT)
+        self.home.show(5002, BOT)
+        self.home.heart(ANNA, 1001)
+        self.home.heart(ANNA, 5001)
+        self.switch_on()
+        self.star(5002, 9)
+        self.loop(3)
+        with patch.object(ma, "SONARR_URL", ""):
+            self.rename("loved")
+            self.loop(20, tolerate=True)
+            self.assertEqual(self.marks(1001), {"favorites", "loved"})
+        self.restart()
+        self.loop(40)
+        self.assertEqual([self.marks(5001), self.marks(5002)], [{"favorites", "loved"}] * 2)
+        self.assertEqual({self.decided(ext)["tag_owner"] for ext in (5001, 5002)}, {"container"})
+
+    def test_a_name_like_a_request_tag_is_refused(self):
+        self.home.film(1001, BOT)
+        self.home.heart(ANNA, 1001)
+        self.switch_on()
+        for name in ("2-ben", "3-cascade"):
+            self.rename(name)
+            before = self.home.everything()
+            self.loop(5, tolerate=True)
+            self.assertIn("request tag", self.command("status"))
+            self.assertIsNone(self.decided(1001) and self.decided(1001)["held"])
+            self.assertEqual(self.home.everything(), before)
+
+    def test_the_old_name_goes_too_after_a_failure(self):
+        self.home.film(1001, BOT)
+        self.home.heart(ANNA, 1001)
+        self.switch_on()
+        self.rename("loved")
+        self.loop(20)
+        old, failed = self.home.radarr.tag_id("favorites"), []
+
+        def once(call):
+            sent = call.kwargs.get("json") or {}
+            if call.method == "PUT" and sent.get("applyTags") == "remove" and old in sent["tags"] and not failed:
+                failed.append(call)
+                return Answer(500, {})
+
+        self.home.before = once
+        self.star(1001, 1)
+        self.loop(20, tolerate=True)
+        self.assertEqual(len(failed), 1)
+        self.assertLeaving(1001)
+
+    def test_the_preview_says_it(self):
+        for ext in (1001, 1002):
+            self.home.film(ext, BOT)
+            self.home.heart(ANNA, ext)
+        self.switch_on()
+        self.rename("loved")
+        self.assertIn("2 kept titles would get the tag 'loved'", self.command("preview"))
+        self.set(KEEP_MODE="dry-run", FAVORITES_ENABLED="false")
+        mark = len(self.lines)
+        self.loop(5)
+        self.assertEqual(len([line for line in self.lines[mark:] if "would get the tag 'loved'" in line]), 1)
 
     def test_a_low_star_after_it(self):
         """The old name says nothing about who asked for the film, and it does not come back as a wish."""
@@ -1738,6 +1804,77 @@ class WhoseTagTests(KeepCase):
                 self.home.come_back(1001)
                 self.loop(40)
                 self.assertKept(1001)
+
+    def test_the_same_when_the_tag_before_was_not_ours(self):
+        """Whoever wrote the first one: it is gone, and the next one is a new wish."""
+        self.others(1002, 1003)
+        self.home.film(1001, BOT)
+        self.switch_on()
+        self.home.tag(1001, "favorites")
+        self.loop(20)
+        self.assertEqual(self.decided(1001)["tag_owner"], "hand")
+        self.home.heart(ANNA, 1001)
+        self.loop(3)
+        self.home.vanish(1001)
+        self.star(1001, 2)
+        self.loop(5)
+        self.assertNotIn("favorites", self.marks(1001))
+        self.home.tag(1001, "favorites")
+        self.loop(60)
+        self.assertKept(1001)
+        self.home.come_back(1001)
+        self.loop(40)
+        self.assertKept(1001)
+
+    def test_the_same_when_nobody_noted_whose_tag_it_was(self):
+        self.others(1002, 1003)
+        self.home.film(1001, BOT)
+        self.home.heart(ANNA, 1001)
+        self.switch_on()
+        with self.conn:
+            self.conn.execute("UPDATE keep_titles SET tag_owner = NULL WHERE ext_id = 1001")
+        self.home.vanish(1001)
+        self.star(1001, 2)
+        self.loop(5)
+        self.home.tag(1001, "favorites")
+        self.loop(60)
+        self.assertKept(1001)
+
+    def test_a_heart_protects_although_nothing_can_be_noted(self):
+        """The disk is full: the tag matters more than the note about it."""
+        self.set(KEEP_MODE="off")
+        self.home.film(1001, BOT)
+        self.home.show(5001, BOT)
+        self.loop(2)
+        self.conn.execute("PRAGMA query_only = ON")
+        self.home.heart(ANNA, 1001)
+        self.home.heart(ANNA, 5001)
+        self.loop(5, tolerate=True)
+        self.conn.execute("PRAGMA query_only = OFF")
+        self.assertKept(1001)
+        self.assertKept(5001)
+
+    def test_ours_also_after_a_long_break_of_the_service(self):
+        self.others(1002, 1003)
+        self.home.show(5001, BOT)
+        self.switch_on()
+        written = []
+
+        def gone(call):
+            if call.service == "sonarr" and written:
+                return DOWN
+            if call.service == "sonarr" and call.method == "PUT":
+                written.append(call)
+
+        self.home.before = gone
+        self.home.heart(ANNA, 5001)
+        self.loop(150, tolerate=True)
+        self.home.before = None
+        self.loop(20)
+        self.assertKept(5001)
+        self.home.unheart(ANNA, 5001)
+        self.loop(90)
+        self.assertEqual(self.marks(5001), set())
 
     def test_a_crash_right_after_our_tag_came_off(self):
         self.others(1002, 1003)

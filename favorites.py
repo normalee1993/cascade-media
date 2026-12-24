@@ -240,9 +240,18 @@ def _record(conn, media_type, ext_id, arr_id, title, user, action,
 def _note_writing_tag(conn, media_type, ext_id):
     """Before the tag is written: if the process ends before the title has its row,
     or the check fails, the tag found next time is ours and nobody else's."""
-    db.ensure_schema(conn)
-    db.set_state(conn, WRITING_TAG_KEY,
-                 {**(db.get_state(conn, WRITING_TAG_KEY) or {}), f"{media_type}:{int(ext_id)}": _now_iso()})
+    try:
+        db.ensure_schema(conn)
+        db.set_state(conn, WRITING_TAG_KEY,
+                     {**(db.get_state(conn, WRITING_TAG_KEY) or {}), f"{media_type}:{int(ext_id)}": _now_iso()})
+    except sqlite3.Error as e:  # the protection does not depend on a note
+        log.warning(f"Favorites: could not note that a tag is being written: {e}")
+
+
+def _still_writing_tag(conn, media_type, ext_id):
+    """The heart is still there and it is tried again: keep the note alive meanwhile."""
+    if (media_type, int(ext_id)) in writing_tags(conn):
+        _note_writing_tag(conn, media_type, ext_id)
 
 
 def _forget_writing_tag(conn, media_type, ext_id):
@@ -503,6 +512,7 @@ def process_movie(conn, tmdb_id, info, refs, dry, session=None):
     info["why"] replaces "hearted by <user>" in the log (keep.py: a star)."""
     user = info.get("user", "?")
     why = safe_log(info.get("why") or f"hearted by {user}")
+    _still_writing_tag(conn, "movie", tmdb_id)
     found = ma.radarr_get(f"/movie?tmdbId={int(tmdb_id)}", session=session)
     movie = found[0] if isinstance(found, list) and found else None
     if not movie:
@@ -724,6 +734,7 @@ def process_series(conn, tvdb_id, info, dry, session=None):
     'would_tag' or raises. Quality profile, monitoring and searches are untouched."""
     user = info.get("user", "?")
     why = safe_log(info.get("why") or f"hearted by {user}")
+    _still_writing_tag(conn, "series", tvdb_id)
     found = ma.sonarr_get(f"/series?tvdbId={int(tvdb_id)}", session=session)
     show = found[0] if isinstance(found, list) and found else None
     if not show:

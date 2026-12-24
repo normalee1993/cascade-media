@@ -101,6 +101,7 @@ def reset_state():
                   held=set(),        # hearts the brake held in the last pass
                   shown=set(),       # what the last dry run came to
                   retry={},          # key -> monotonic time before which we don't try again
+                  rename_failures=0,
                   profiles_at=None)
 
 
@@ -156,14 +157,14 @@ def _threshold():
 
 
 def _tag_names(conn):
-    """{"name": FAVORITES_TAG, "from": names that kept titles may still carry instead,
-    "old": every name it had before}. A second new name before the first one was
-    written everywhere is just one more in "from"."""
-    name = favorites.FAVORITES_TAG
-    names = db.get_state(conn, TAG_KEY) or {"name": name, "from": [], "old": []}
+    """{"name": FAVORITES_TAG, "old": every name it had before, "movie" and "show": the
+    names that kept titles there may still carry instead}. A second new name before
+    the first one was written everywhere is just one more of those."""
+    name, parts = favorites.FAVORITES_TAG, ("old", *APPS)
+    names = db.get_state(conn, TAG_KEY) or {"name": name, **dict.fromkeys(parts, [])}
     if names["name"] == name:
         return names
-    return {"name": name, **{part: sorted({*names[part], names["name"]} - {name}) for part in ("from", "old")}}
+    return {"name": name, **{part: sorted({*names[part], names["name"]} - {name}) for part in parts}}
 
 
 def _tag_problem():
@@ -172,6 +173,9 @@ def _tag_problem():
         return f"FAVORITES_TAG='{favorites.FAVORITES_TAG}' is not a valid tag (use a-z, 0-9 and '-')"
     if favorites.FAVORITES_TAG == LEAVE_TAG:
         return f"FAVORITES_TAG must not be '{LEAVE_TAG}': that tag lets a title go"
+    if people.tag_number(favorites.FAVORITES_TAG) is not None:
+        return (f"FAVORITES_TAG='{favorites.FAVORITES_TAG}' looks like a request tag of Seerr (a number and a dash "
+                f"first): nobody could tell any more who asked for a title")
     return None
 
 
@@ -255,6 +259,7 @@ class _Pass:
         self.found = set()      # (kind, id) that had the tag before their heart was handled
         self.writing = set()    # (kind, id) whose tag the hearts job was writing a moment ago
         self.names = _tag_names(conn)
+        self.bare = 0           # titles that still need the new name of the tag
         self.accounts = {}      # stored form of a user id -> the form in the settings
         self.hearts = {}        # account -> what _read_account() found, None = unreadable
         self.library = {}       # kind -> {id: title}, None = unreadable
@@ -676,10 +681,10 @@ def _load_library(p, fresh):
         if cached and any(key[0] == kind and key[1] not in cached[1] for key in wanted - _state["absent"]):
             cached = None  # a new heart or star: its title may have been added a minute ago
         if not fresh and cached and time.monotonic() - cached[0] < LOOK_AGAIN_SECONDS:
-            p.library[kind], p.cached = _with_new_name(p, cached[1]), True
+            p.library[kind], p.cached = _with_new_name(p, kind, cached[1]), True
             continue
         read = _read_library(kind, session=p.session)
-        p.library[kind] = read and _with_new_name(p, read[0])
+        p.library[kind] = read and _with_new_name(p, kind, read[0])
         if read:
             _state["library"][kind] = (time.monotonic(), read[0])
         else:
@@ -687,11 +692,11 @@ def _load_library(p, fresh):
     _state["absent"] = {key for key in wanted if key[1] not in (p.library.get(key[0]) or {})}
 
 
-def _with_new_name(p, titles):
+def _with_new_name(p, kind, titles):
     """The titles as if the favorites tag always had its present name: a title that
     still carries it under the name before counts as protected (`bare` until the new
     tag is written), and older names say nothing about who asked for the title."""
-    old, before = set(p.names["old"]), set(p.names["from"])
+    old, before = set(p.names["old"]), set(p.names[kind])
     if not old:
         return titles
     name = favorites.FAVORITES_TAG
@@ -703,22 +708,33 @@ def _with_new_name(p, titles):
 def _write_new_name(p):
     """FAVORITES_TAG has a new name: write it to every title that carries the one
     before, also to held ones. The old tag stays, a cleanup rule may still look for it."""
+    def bare(kind):
+        return [title for title in (p.library.get(kind) or {}).values() if p.names[kind] and title["bare"]]
+
+    p.bare = sum(len(bare(kind)) for kind in APPS)
     if p.dry:
         return
-    if p.names["from"] and not _waits(p, TAG_KEY):
-        bare = {kind: [title for title in (titles or {}).values() if title["bare"]]
-                for kind, titles in p.library.items()}
-        for kind, titles in bare.items():
-            if titles:
-                _tag_many(p, kind, titles)
-        if any(bare.values()):
-            _load_library(p, fresh=True)
-        if any(p.library.get(kind) is None for kind, (app, _, _) in APPS.items() if getattr(ma, f"{app.upper()}_URL")) \
-                or any(title["bare"] for titles in p.library.values() for title in (titles or {}).values()):
-            _state["retry"][TAG_KEY] = time.monotonic() + 60
-        else:
-            p.names = {**p.names, "from": []}
-            log.info(f"Keep: every kept title carries the tag '{favorites.FAVORITES_TAG}' now")
+    if p.bare and not _waits(p, TAG_KEY):
+        for kind in APPS:
+            if bare(kind):
+                _tag_many(p, kind, bare(kind))
+        _load_library(p, fresh=True)
+        left = [title["title"] for kind in APPS for title in bare(kind)]
+        failures = _state["rename_failures"] = _state["rename_failures"] + 1 if left else 0
+        if left:
+            _state["retry"][TAG_KEY] = time.monotonic() + RETRY_SECONDS[min(failures, len(RETRY_SECONDS) - 1)]
+        if failures >= ALERT_AFTER:
+            alerts.notify(p.conn, "keep-rename", "Some titles did not get the new name of the tag",
+                          f"FAVORITES_TAG is '{favorites.FAVORITES_TAG}' now, but Radarr or Sonarr did not accept it "
+                          f"for {', '.join(left[:10])}{' and others' if len(left) > 10 else ''}. They still have the "
+                          f"old tag, so a cleanup tool that looks for the new one may take them. It is tried again "
+                          f"every 15 minutes. Adding the tag by hand helps as well.")
+    for kind in APPS:  # done for an app once its list was read; one that is not set up at the moment stays open
+        if p.names[kind] and p.library.get(kind) is not None and not bare(kind):
+            p.names = {**p.names, kind: []}
+            log.info(f"Keep: every kept {OLD_KIND[kind]} carries the tag '{favorites.FAVORITES_TAG}' now")
+    if not any(p.names[kind] for kind in APPS):
+        alerts.resolve(p.conn, "keep-rename")
     _set_state(p.conn, TAG_KEY, p.names)
 
 
@@ -1156,10 +1172,11 @@ def _let_go(p, item):
             _save_signals(p, {tag})
     _set_tag(p, kind, title["id"], LEAVE_TAG, what == "leave_early")
     if item["drop"]:
-        for label in (favorites.FAVORITES_TAG, *p.names["old"]):  # a tag left under an old name would come back
+        # The present name last: if one of them fails, all of it is done again.
+        for label in (*p.names["old"], favorites.FAVORITES_TAG):
             _set_tag(p, kind, title["id"], label, False)
-    if p.rows[key]["tag_owner"] == "container":
-        # Ours is gone from here on. One that turns up while a heart still has to come off is somebody's wish.
+    if (item["drop"] or favorites.FAVORITES_TAG not in title["tags"]) and p.rows[key]["tag_owner"] != "taken":
+        # It is gone from here on. One that turns up while a heart still has to come off is somebody's wish.
         _update_row(p, key, tag_owner="taken")
     if (p.signals.get(tag) or {}).get("state") == "removing":
         p.signals[tag].update(state="off", seen_at=p.stamp)
@@ -1448,8 +1465,12 @@ def _write_preview(p, items, films):
         if entry not in old.get("titles", []):
             held = " - held back until confirmed" if entry["held"] else ""
             log.info(f"Keep: [DRY RUN] '{_name(entry['title'])}' {_SAYS[entry['verdict']]} ({WHY[entry['reason']]}){held}")
-    if titles != old.get("titles") or moves != old.get("films"):
-        db.set_state(p.conn, PREVIEW_KEY, {"at": p.stamp, "titles": titles, "films": moves})
+    if p.bare and p.bare != old.get("rename"):
+        log.info(f"Keep: [DRY RUN] {p.bare} kept titles would get the tag '{favorites.FAVORITES_TAG}', "
+                 f"the new name of FAVORITES_TAG")
+    if titles != old.get("titles") or moves != old.get("films") or p.bare != old.get("rename", 0):
+        db.set_state(p.conn, PREVIEW_KEY, {"at": p.stamp, "titles": titles, "films": moves,
+                                           **({"rename": p.bare} if p.bare else {})})
 
 
 CONFIRM_HOW = ("Look at them with\n  docker exec cascade-media python keep.py status\n"
@@ -1498,7 +1519,7 @@ def place_films(conn, session=None, dry=False):
     dry = dry or favorites.is_dry_run()
     if _tag_problem():
         return None
-    if _tag_names(conn)["from"]:
+    if _tag_names(conn)["movie"]:
         return None  # the tag has a new name: until all kept films carry it they would look unprotected
     try:
         refs, problem = favorites.resolve_profiles(session=session)
@@ -1671,7 +1692,7 @@ def validation_report(session=None):
 # COMMANDS
 # ============================================================
 def _status(conn):
-    problem = _setting_problem()
+    problem = _setting_problem() or _tag_problem()
     if problem:
         print(f"{problem}. Until it is corrected nothing changes.")
     print(f"Mode: {mode()}, stars that keep a title: {_threshold() or 'off'}, "
@@ -1730,7 +1751,10 @@ def _preview(conn):
         print(f"  [movie] {title} would change its quality profile")
     if "film profiles" in summary["held"]:
         print("  More films would change their profile, held back until confirmed.")
-    if not (plan["titles"] or plan["films"] or summary["held"]):
+    if plan.get("rename"):
+        print(f"  {plan['rename']} kept titles would get the tag '{favorites.FAVORITES_TAG}', "
+              f"the new name of FAVORITES_TAG")
+    if not (plan["titles"] or plan["films"] or plan.get("rename") or summary["held"]):
         print("Nothing would change.")
     return 0
 

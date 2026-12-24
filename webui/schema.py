@@ -284,7 +284,8 @@ SECTIONS = [
               pattern_hint="Lowercase letters, numbers and dashes only.",
               help="Written to Radarr and Sonarr (created if missing). Make your cleanup tool "
                    "(e.g. Maintainerr) skip titles with this tag. If you rename it while \"What stays\" "
-                   "is on, every title with the old tag gets the new one as well."),
+                   "is on, every title with the old tag gets the new one as well. It must not look "
+                   "like a request tag of Seerr then (a number and a dash first)."),
             F("FAVORITES_TAG_SERIES", "Tag hearted shows too", "bool", "true", restart=True,
               help="Off = movies only. TV quality is never changed either way. A show kept by \"What "
                    "stays\" gets the tag in any case."),

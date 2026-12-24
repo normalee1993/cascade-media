@@ -514,7 +514,7 @@ All configuration is done via the `.env` file (see `.env.example` for a template
 | `FAVORITES_DRY_RUN` | `true` | With the job enabled, only log what it would do — no Radarr/Sonarr/SABnzbd change, no database write. Set `false` to go live. The global `DRY_RUN=true` also forces a dry run. |
 | `FAVORITES_FROM_PROFILE` | | Radarr quality profile **name** a hearted movie must be on to be upgraded. Required when the job is enabled. |
 | `FAVORITES_TO_PROFILE` | | Radarr quality profile **name** a hearted movie is moved to. Required when the job is enabled. |
-| `FAVORITES_TAG` | `favorites` | Tag written to Radarr and Sonarr (created if missing). Lowercase `a-z`, `0-9`, `-`. |
+| `FAVORITES_TAG` | `favorites` | Tag written to Radarr and Sonarr (created if missing). Lowercase `a-z`, `0-9`, `-`. With `KEEP_MODE` it must not look like a Seerr request tag (`3-name`). |
 | `FAVORITES_TAG_SERIES` | `true` | Also tag hearted shows (and shows with a hearted season/episode) in Sonarr. `false` = movies only. |
 | `FAVORITES_SAB_PRIORITY` | `high` | SABnzbd priority for an upgraded movie's download: `low`, `normal`, `high`, `force`. `normal` leaves it alone; `high` and `force` only ever raise a job. A paused job is not touched. |
 | `FAVORITES_CHECK_INTERVAL_SECONDS` | `45` | How often to look for new hearts. Rides on the playback check, so values below `PLAYBACK_CHECK_INTERVAL` have no extra effect. |
