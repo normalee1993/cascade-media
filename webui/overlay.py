@@ -13,6 +13,9 @@ configuration:
 So a saved setting reaches poll and discovery runs on their next cycle, and the
 scheduler itself after a restart (the GUI has a button for that).
 
+One thing beats a saved setting: `--dry-run` on the command line. Without it a
+DRY_RUN saved in the GUI would silently win over `docker exec -e DRY_RUN=true`.
+
 Stdlib only, and it never raises: a missing or corrupt file means "no
 overrides", so a bad GUI file can't stop the automation from starting.
 """
@@ -102,7 +105,8 @@ def _sync(overrides):
 
 
 def apply():
-    """Layer the saved overrides onto os.environ. Idempotent; never raises."""
+    """Layer the saved overrides onto os.environ, then the --dry-run flag.
+    Idempotent; never raises."""
     try:
         overrides = load()
         _sync(overrides)
@@ -110,6 +114,9 @@ def apply():
     except Exception as e:  # config loading must never take the app down
         print(f"WARNING: could not apply GUI settings: {e}", file=sys.stderr)
         return {}
+    finally:
+        if "--dry-run" in sys.argv[1:]:
+            os.environ["DRY_RUN"] = "true"
 
 
 def base_value(key):

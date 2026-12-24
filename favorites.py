@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Favorites job (v1.12.0): a Jellyfin heart protects a title and upgrades a movie.
 
-When a tracked Jellyfin user favorites ("hearts") something — in Jellyfin itself
-or in a client that syncs favorites back, such as Infuse — this job:
+When a tracked Jellyfin user favorites ("hearts") something, for example on
+Jellyfin's web page or in its phone app, this job:
 
   * MOVIE on the "from" quality profile  -> switches it to the "to" profile,
     adds the favorites tag, sets it monitored, runs one MoviesSearch, and then
@@ -12,8 +12,8 @@ or in a client that syncs favorites back, such as Infuse — this job:
     series in Sonarr. TV quality is never changed and nothing is searched.
 
 A Jellyfin favorite is a per-user flag, not a tag, so nothing downstream can see
-it. The tag this job writes is what a cleanup tool (e.g. Jellysweep's
-`exclude_tags`) can key on.
+it. The tag this job writes is what a cleanup tool (e.g. Maintainerr)
+can key on.
 
 Rules:
   - Never downgrades: un-favoriting does nothing, and only a movie that is
@@ -38,6 +38,7 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 
+import alerts
 import media_automation as ma
 from security_utils import redact, safe_log
 
@@ -95,6 +96,7 @@ _state = {
     "tags": {},               # "radarr"/"sonarr" -> tag id
     "user_names": {},         # user id -> display name
     "unmatched": {},          # (media_type, ext_id) -> monotonic time last seen unmatched
+    "moving": set(),          # TMDB ids sent to the "to" profile, not yet recorded as done
     "dry_logged": set(),      # (media_type, ext_id) already reported in dry run
     "search_retry": {},       # ext_id -> monotonic time of last retry
     "alerts": {},             # key -> monotonic time last sent
@@ -105,7 +107,7 @@ _state = {
 def reset_state():
     """Forget all per-process caches (tests, and the CLI's fresh pass)."""
     _state.update(last_check=None, last_slow_priority=None, refs=None, tags={},
-                  user_names={}, unmatched={}, dry_logged=set(), search_retry={},
+                  user_names={}, unmatched={}, moving=set(), dry_logged=set(), search_retry={},
                   alerts={}, warned={})
 
 
@@ -145,9 +147,7 @@ def _warn_every(key, message, every=UNMATCHED_RECHECK_SECONDS, level=logging.WAR
 
 
 def _alert(key, subject, message):
-    """Send one alert per `key` per ALERT_COOLDOWN_SECONDS through the project's
-    existing alert channels (webhook + email, owned by trakt_discovery). Imported
-    lazily so the scheduler process only loads that module if an alert fires.
+    """Send one alert per `key` per ALERT_COOLDOWN_SECONDS by webhook and email.
     Never raises."""
     now = time.monotonic()
     last = _state["alerts"].get(key)
@@ -155,12 +155,26 @@ def _alert(key, subject, message):
         return False
     _state["alerts"][key] = now
     try:
-        import trakt_discovery
-        trakt_discovery._send_alert_webhook(redact(message), subject=subject)
+        alerts.deliver(subject, redact(message))
         return True
     except Exception as e:  # alerting must never break the job
         log.warning(f"Favorites: could not send alert: {type(e).__name__}")
         return False
+
+
+def _out_of_time(e):
+    """True if `e` only means that this pass used up its time limit (the
+    scheduler's ma.call_policy). The last call before the limit gets what is left
+    of the time, so it can also end in a plain timeout."""
+    if isinstance(e, ma.BudgetExceeded):
+        return True
+    if not isinstance(e, ma.requests.exceptions.Timeout):
+        return False
+    try:
+        ma._call_timeout()
+    except ma.BudgetExceeded:
+        return True
+    return False
 
 
 # ============================================================
@@ -226,6 +240,8 @@ def _user_name(user_id, session=None):
     try:
         data = ma.jellyfin_get(f"/Users/{user_id}", session=session)
         name = (data or {}).get("Name") or user_id
+    except ma.BudgetExceeded:
+        raise
     except Exception:
         pass
     _state["user_names"][user_id] = name
@@ -263,6 +279,8 @@ def fetch_favorites(user_ids=None, session=None):
                 },
                 session=session,
             )
+        except ma.BudgetExceeded:
+            raise
         except Exception as e:
             _warn_every(("jf", user_id),
                         f"Favorites: could not read favorites for user {safe_log(user_id)}: {redact(e)}")
@@ -306,6 +324,8 @@ def fetch_favorites(user_ids=None, session=None):
                             "EnableImages": "false", "EnableUserData": "false"},
                     session=session,
                 )
+            except ma.BudgetExceeded:
+                raise
             except Exception as e:
                 _warn_every(("jfparent", user_id),
                             f"Favorites: could not resolve shows for {safe_log(user)}'s "
@@ -399,8 +419,11 @@ def process_movie(conn, tmdb_id, info, refs, dry, session=None):
     label = safe_log(f"{movie.get('title', info.get('title', '?'))} ({movie.get('year', '?')})")
     on_from = movie.get("qualityProfileId") == refs["from"]
     on_to = movie.get("qualityProfileId") == refs["to"]
+    # An earlier pass moved it but ended before the search: carry on from there,
+    # or it would look like a movie that needs nothing but the tag.
+    unfinished = on_to and tmdb_id in _state["moving"]
 
-    if not on_from:
+    if not on_from and not unfinished:
         where = (f"already on '{FAVORITES_TO_PROFILE}'" if on_to
                  else "on another quality profile, which is left unchanged")
         if dry:
@@ -435,6 +458,7 @@ def process_movie(conn, tmdb_id, info, refs, dry, session=None):
     # One atomic call: profile + tag + monitored. The editor endpoint only
     # touches the fields it is given, so nothing else on the movie can be
     # clobbered by a stale copy.
+    _state["moving"].add(tmdb_id)
     ma.radarr_put("/movie/editor", {
         "movieIds": [movie_id],
         "qualityProfileId": refs["to"],
@@ -458,6 +482,7 @@ def process_movie(conn, tmdb_id, info, refs, dry, session=None):
     wants_priority = SAB_PRIORITIES.get(FAVORITES_SAB_PRIORITY, 1) != 0 and bool(ma.SABNZBD_API_KEY)
     _record(conn, "movie", tmdb_id, movie_id, movie.get("title"), user, "upgraded",
             searched_at=searched_at, priority_state="pending" if wants_priority else None)
+    _state["moving"].discard(tmdb_id)
     log.info(f"Favorites: upgraded '{label}' to '{FAVORITES_TO_PROFILE}' and tagged "
              f"'{FAVORITES_TAG}' (hearted by {safe_log(user)}); "
              f"{'search started' if searched_at else 'search will be retried'}")
@@ -481,6 +506,9 @@ def retry_searches(conn, dry, session=None):
             if ma.radarr_post("/command", {"name": "MoviesSearch", "movieIds": [arr_id]},
                               session=session) is None:
                 continue
+        except ma.BudgetExceeded:
+            _state["search_retry"].pop(ext_id, None)  # it was never sent: no back-off
+            raise
         except Exception as e:
             _warn_every(("search", ext_id),
                         f"Favorites: search retry for '{safe_log(title)}' failed: {redact(e)}")
@@ -539,6 +567,8 @@ def apply_priorities(conn, dry, session=None):
     try:
         queue = ma.radarr_get("/queue?page=1&pageSize=500&includeUnknownMovieItems=false",
                               session=session)
+    except ma.BudgetExceeded:
+        raise
     except Exception as e:
         _warn_every("radarr-queue", f"Favorites: could not read Radarr's queue: {redact(e)}")
         return 0
@@ -646,6 +676,21 @@ def check_favorites(conn, session=None, stop_event=None, force=False):
     dry = is_dry_run()
     summary = {"upgraded": [], "tagged": [], "unmatched": [], "would_upgrade": [],
                "would_tag": [], "failed": [], "priority_set": 0, "dry_run": dry}
+    try:
+        _run_pass(conn, summary, dry, session, stop_event)
+    except Exception as e:
+        if not _out_of_time(e):
+            raise
+        _state["last_slow_priority"] = None  # let the next pass look at the downloads
+        _warn_every("time-limit", "Favorites: this pass used up its time; the rest follows in the next one",
+                    level=logging.INFO)
+    return summary
+
+
+def _run_pass(conn, summary, dry, session, stop_event):
+    """The work of check_favorites(); fills `summary`. A used-up time limit
+    (_out_of_time) leaves it as an exception, and what is not done yet counts as
+    not looked at: no failure, no back-off, no alert."""
     radarr_ready = bool(ma.RADARR_URL and ma.RADARR_API_KEY)
     if not radarr_ready:
         _warn_every("no-radarr", "Favorites: RADARR_URL / RADARR_API_KEY not set; movies are skipped",
@@ -666,6 +711,8 @@ def check_favorites(conn, session=None, stop_event=None, force=False):
         try:
             refs, problem = resolve_profiles(session=session)
         except Exception as e:
+            if _out_of_time(e):
+                raise
             refs, problem = None, f"could not read Radarr's quality profiles: {redact(e)}"
         if refs is None:
             _warn_every("profiles", f"Favorites: {problem}; no movie was changed", level=logging.ERROR)
@@ -683,6 +730,8 @@ def check_favorites(conn, session=None, stop_event=None, force=False):
         try:
             outcome = fn()
         except Exception as e:
+            if _out_of_time(e):
+                raise
             outcome = "failed"
             what = "movie" if kind == "movie" else "show"
             log.error(f"Favorites: failed to process {what} '{safe_log(info.get('title', '?'))}': {redact(e)}")
@@ -699,14 +748,14 @@ def check_favorites(conn, session=None, stop_event=None, force=False):
     if refs is not None:
         for tmdb_id, info in sorted(new_movies.items()):
             if stop_event is not None and stop_event.is_set():
-                return summary
+                return
             _handle("movie", tmdb_id, info,
                     lambda t=tmdb_id, i=info: process_movie(conn, t, i, refs, dry, session=session))
 
     if new_series and _TAG_RE.match(FAVORITES_TAG):
         for tvdb_id, info in sorted(new_series.items()):
             if stop_event is not None and stop_event.is_set():
-                return summary
+                return
             _handle("series", tvdb_id, info,
                     lambda t=tvdb_id, i=info: process_series(conn, t, i, dry, session=session))
 
@@ -715,8 +764,9 @@ def check_favorites(conn, session=None, stop_event=None, force=False):
             retry_searches(conn, dry, session=session)
             summary["priority_set"] = apply_priorities(conn, dry, session=session)
         except Exception as e:
+            if _out_of_time(e):
+                raise
             _warn_every("followup", f"Favorites: follow-up step failed: {redact(e)}")
-    return summary
 
 
 # ============================================================
@@ -817,9 +867,10 @@ def print_status(conn):
 
 def main(argv):
     os.umask(0o007)
-    command = argv[1] if len(argv) > 1 else "help"
+    args = [a for a in argv[1:] if a != "--dry-run"]  # the flag is handled by webui/overlay.py
+    command = args[0] if args else "help"
     if command not in ("run", "status"):
-        print("Usage: python favorites.py run     # one pass now (honors FAVORITES_DRY_RUN / DRY_RUN)\n"
+        print("Usage: python favorites.py run     # one pass now (honors FAVORITES_DRY_RUN / DRY_RUN / --dry-run)\n"
               "       python favorites.py status  # show what has been processed")
         return 0 if command in ("help", "--help", "-h") else 2
     conn = ma.init_db()

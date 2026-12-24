@@ -17,6 +17,7 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import alerts  # noqa: E402
 import favorites  # noqa: E402
 import media_automation  # noqa: E402
 import scheduler  # noqa: E402
@@ -197,7 +198,7 @@ class FavoritesTestCase(unittest.TestCase):
             patch.object(favorites, "FAVORITES_SAB_PRIORITY", "high"),
             patch.object(favorites, "FAVORITES_CHECK_INTERVAL_SECONDS", 45),
             patch.object(favorites, "FAVORITES_JELLYFIN_USER_IDS", [USER]),
-            patch.object(trakt_discovery, "_send_alert_webhook", self.alerts),
+            patch.object(alerts, "deliver", lambda subject, message: self.alerts(message, subject=subject)),
         ]
         for p in patches:
             p.start()
