@@ -4,6 +4,8 @@ This is the GUI's single source of truth: one entry per environment variable,
 grouped into the sections the page renders. tests/test_webui.py fails if a
 variable is added to .env.example without an entry here (or in COMPOSE_ONLY),
 so the GUI can't silently fall behind the documented configuration.
+tests/test_docs_sync.py compares names and defaults with the README, the Unraid
+template and SYSTEM_DOCUMENTATION.md.
 
 Field types: url, secret, text, int, float, bool, select, list, time.
 `restart=True` marks settings the long-running scheduler process reads (its own
@@ -25,7 +27,7 @@ GENRES = ["action", "adventure", "animation", "anime", "comedy", "crime", "docum
           "drama", "family", "fantasy", "game-show", "history", "horror", "music",
           "mystery", "news", "reality", "romance", "science-fiction", "soap",
           "talk-show", "thriller", "war", "western"]
-NETWORKS = ["Netflix", "Amazon Prime Video", "Apple TV", "Disney+", "Hulu", "Max", "Peacock",
+NETWORKS = ["Netflix", "Prime Video", "Apple TV", "Disney+", "Hulu", "HBO Max", "Peacock",
             "Paramount+", "HBO", "Showtime", "Starz", "NBC", "CBS", "ABC (US)", "FOX",
             "The CW", "PBS", "FX", "AMC", "BBC One", "ITV", "Channel 4", "Sky Atlantic"]
 PROVIDERS = ["Netflix", "Apple TV", "HBO Max", "Max", "Disney Plus", "Hulu",
@@ -49,7 +51,8 @@ SECTIONS = [
             F("SONARR_API_KEY", "Sonarr API key", "secret", required=True, restart=True,
               help="Sonarr > Settings > General > API Key."),
             F("RADARR_URL", "Radarr URL", "url", restart=True, placeholder="http://192.168.1.10:7878",
-              help="Optional. Only used to auto-import movies stuck on \"matched by ID\"."),
+              help="Optional. Used to auto-import movies stuck on \"matched by ID\", by the "
+                   "favorites job, and to tell the AI which movies you already have."),
             F("RADARR_API_KEY", "Radarr API key", "secret", restart=True,
               help="Radarr > Settings > General > API Key. Leave unset to skip Radarr entirely."),
             F("JELLYFIN_URL", "Jellyfin URL", "url", required=True, restart=True,
@@ -80,7 +83,7 @@ SECTIONS = [
             F("WATCH_THRESHOLD", "Watch threshold", "float", "0.75", min=0, max=1, restart=True,
               help="Share of a season that must be watched before the next one unlocks "
                    "(0.75 = 75%)."),
-            F("NEW_SERIES_LOOKBACK_HOURS", "New series lookback (hours)", "int", "24", min=1, restart=True,
+            F("NEW_SERIES_LOOKBACK_HOURS", "New series lookback (hours)", "int", "48", min=1, restart=True,
               help="How far back each poll looks for newly added series."),
             F("INPROGRESS_BOOST_WINDOW_DAYS", "In-progress boost window (days)", "int", "7", min=0, restart=True,
               help="A new episode of a season someone played within this many days is bumped "
@@ -92,7 +95,7 @@ SECTIONS = [
               help="Resolve Sonarr/Radarr \"matched by ID, manual import required\" blocks "
                    "automatically. Files the *arr itself rejected are never forced."),
             F("DRY_RUN", "Dry run", "bool", "false", restart=True,
-              help="Log what would happen without changing Sonarr, Seerr or SABnzbd. "
+              help="Log what would happen without changing Sonarr, Radarr, Seerr or SABnzbd. "
                    "While on, nothing is requested or unlocked."),
         ],
     },
@@ -150,11 +153,14 @@ SECTIONS = [
               help="Processed in this order, so earlier lists get first claim on the request "
                    "budget. Add \"ai\" (usually first) to turn on AI discovery."),
             F("TRAKT_ITEMS_PER_LIST", "Items fetched per list", "int", "20", min=1),
-            F("TRAKT_MAX_REQUESTS_PER_CYCLE", "Max requests per run", "int", "10", min=0),
+            F("TRAKT_MAX_REQUESTS_PER_CYCLE", "Max requests per run", "int", "10", min=0,
+              help="Split evenly between shows and movies while both limits below are 0."),
             F("TRAKT_MAX_SHOW_REQUESTS", "Max show requests per run", "int", "0", min=0,
-              help="0 = use the overall maximum."),
+              help="0 = no own limit: half of the overall maximum, or all of it if only the "
+                   "movie limit is set."),
             F("TRAKT_MAX_MOVIE_REQUESTS", "Max movie requests per run", "int", "0", min=0,
-              help="0 = use the overall maximum."),
+              help="0 = no own limit: half of the overall maximum, or all of it if only the "
+                   "show limit is set."),
             F("TRAKT_SEERR_RECHECK_DAYS", "Re-check owned titles after (days)", "int", "365", min=0,
               help="Titles skipped because Seerr already had them are reconsidered after this "
                    "long, so content an auto-deleter removed can come back. 0 = never."),
@@ -215,7 +221,8 @@ SECTIONS = [
             F("TMDB_PROVIDER_REGION", "Provider region", "text", "US", pattern=r"^[A-Za-z]{2}$",
               pattern_hint="Use a two-letter country code, e.g. US."),
             F("TMDB_ALLOWED_NETWORKS", "Only these networks", "list", suggest=NETWORKS),
-            F("TMDB_DISALLOWED_NETWORKS", "Exclude networks", "list", suggest=NETWORKS),
+            F("TMDB_DISALLOWED_NETWORKS", "Exclude networks", "list", suggest=NETWORKS,
+              help="Shows only. Checks the network that made the show, not who streams it."),
         ],
     },
     {
@@ -252,9 +259,9 @@ SECTIONS = [
     },
     {
         "id": "favorites", "title": "Favorites",
-        "intro": "Heart a title in Jellyfin to protect it from cleanup tools and, for a movie, "
-                 "upgrade its quality. Needs Radarr under Connections. Removing a heart does "
-                 "nothing; each title is only ever handled once.",
+        "intro": "Heart a title in Jellyfin (web page or phone app) to protect it from cleanup "
+                 "tools and, for a movie, upgrade its quality. Needs Radarr under Connections. "
+                 "Removing a heart does nothing; each title is only ever handled once.",
         "fields": [
             F("FAVORITES_ENABLED", "Enable favorites job", "bool", "false", restart=True),
             F("FAVORITES_DRY_RUN", "Favorites dry run", "bool", "true", restart=True,
@@ -270,8 +277,8 @@ SECTIONS = [
               help="Radarr quality profile name the movie is moved to."),
             F("FAVORITES_TAG", "Tag", "text", "favorites", restart=True, pattern=r"^[a-z0-9-]+$",
               pattern_hint="Lowercase letters, numbers and dashes only.",
-              help="Written to Radarr and Sonarr (created if missing). Add the same tag to "
-                   "your cleanup tool's exclusion list."),
+              help="Written to Radarr and Sonarr (created if missing). Make your cleanup tool "
+                   "(e.g. Maintainerr) skip titles with this tag."),
             F("FAVORITES_TAG_SERIES", "Tag hearted shows too", "bool", "true", restart=True,
               help="Off = movies only. TV quality is never changed either way."),
             F("FAVORITES_SAB_PRIORITY", "Upgrade download priority", "select", "high", restart=True,
@@ -287,7 +294,9 @@ SECTIONS = [
     },
     {
         "id": "alerts", "title": "Alerts",
-        "intro": "Sent when Trakt needs manual re-authentication or AI discovery fails. "
+        "intro": "Sent when Trakt needs a new sign-in, the database can't be written, AI "
+                 "discovery or the favorites job fails, or something stops without a word: no "
+                 "discovery run, a service that doesn't answer, a playback check that hangs. "
                  "Webhook and email are independent; configure either, both or neither.",
         "fields": [
             F("ALERT_WEBHOOK_URL", "Alert webhook URL", "secret",

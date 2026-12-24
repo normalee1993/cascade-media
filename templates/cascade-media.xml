@@ -34,7 +34,7 @@
 
   <Config Name="Webhook Port" Target="9191" Default="9191" Mode="tcp" Description="Port for incoming Sonarr webhooks. Must match the WEBHOOK_PORT variable below." Type="Port" Display="always" Required="true" Mask="false">9191</Config>
 
-  <Config Name="Web GUI Port" Target="9292" Default="9292" Mode="tcp" Description="Port for the settings web GUI. Must match the WEBUI_PORT variable. The GUI only listens when a Web GUI Password is set." Type="Port" Display="always" Required="false" Mask="false">9292</Config>
+  <Config Name="Web GUI Port" Target="9292" Default="9292" Mode="tcp" Description="Port for the settings web GUI. Must match the WEBUI_PORT variable below. The GUI only listens when a Web GUI Password is set." Type="Port" Display="always" Required="false" Mask="false">9292</Config>
 
   <Config Name="Web GUI Password" Target="WEBUI_PASSWORD" Default="" Mode="" Description="Password for the settings web GUI (any username). The GUI can change API keys, so it stays OFF until this is set. Use a long random string." Type="Variable" Display="always" Required="false" Mask="true"></Config>
 
@@ -50,7 +50,7 @@
 
   <Config Name="Jellyfin API Key" Target="JELLYFIN_API_KEY" Default="" Mode="" Description="Jellyfin API key. Found at Dashboard > API Keys > New API Key." Type="Variable" Display="always" Required="true" Mask="true"></Config>
 
-  <Config Name="Jellyfin User IDs" Target="JELLYFIN_USER_IDS" Default="" Mode="" Description="Comma-separated Jellyfin user IDs to monitor for watch progress. Find IDs at Dashboard > Users > click a user > the numeric ID is in the page URL." Type="Variable" Display="always" Required="true" Mask="false"></Config>
+  <Config Name="Jellyfin User IDs" Target="JELLYFIN_USER_IDS" Default="" Mode="" Description="Comma-separated Jellyfin user IDs to monitor for watch progress. These are the long IDs (UUIDs), not the display names: Dashboard > Users > click a user > the ID is in the page URL." Type="Variable" Display="always" Required="true" Mask="false"></Config>
 
   <Config Name="Seerr URL" Target="SEERR_URL" Default="http://seerr:5055" Mode="" Description="URL of your Overseerr or Jellyseerr instance." Type="Variable" Display="always" Required="true" Mask="false">http://seerr:5055</Config>
 
@@ -74,6 +74,8 @@
 
   <Config Name="Webhook Port (env)" Target="WEBHOOK_PORT" Default="9191" Mode="" Description="Must match the Webhook Port mapping above. Change both together if you use a different port." Type="Variable" Display="always" Required="false" Mask="false">9191</Config>
 
+  <Config Name="Web GUI Port (env)" Target="WEBUI_PORT" Default="9292" Mode="" Description="Must match the Web GUI Port mapping above. Change both together if you use a different port." Type="Variable" Display="always" Required="false" Mask="false">9292</Config>
+
   <Config Name="Log Level" Target="LOG_LEVEL" Default="INFO" Mode="" Description="Logging verbosity. Options: DEBUG, INFO, WARNING, ERROR." Type="Variable" Display="always" Required="false" Mask="false">INFO</Config>
 
   <Config Name="Dry Run" Target="DRY_RUN" Default="false" Mode="" Description="Set to true to log what would happen without making any changes. Safe for testing your configuration." Type="Variable" Display="always" Required="false" Mask="false">false</Config>
@@ -86,19 +88,31 @@
 
   <Config Name="Run Catchup on Start" Target="RUN_CATCHUP_ON_START" Default="false" Mode="" Description="Process all existing Sonarr series on container start. Set to true for first-time setup to apply monitoring rules to series already in Sonarr." Type="Variable" Display="advanced" Required="false" Mask="false">false</Config>
 
-  <Config Name="SABnzbd Queue Wait (seconds)" Target="SABNZBD_QUEUE_WAIT_SECONDS" Default="120" Mode="" Description="Seconds to wait for SABnzbd to queue a download before cancelling unwanted items." Type="Variable" Display="advanced" Required="false" Mask="false">120</Config>
+  <Config Name="SABnzbd Queue Wait (seconds)" Target="SABNZBD_QUEUE_WAIT_SECONDS" Default="120" Mode="" Description="Seconds to wait for a newly unlocked season to appear in SABnzbd's queue before raising its download priority." Type="Variable" Display="advanced" Required="false" Mask="false">120</Config>
 
   <Config Name="Playback Check Interval (seconds)" Target="PLAYBACK_CHECK_INTERVAL" Default="45" Mode="" Description="How often to poll Jellyfin for active playback sessions." Type="Variable" Display="advanced" Required="false" Mask="false">45</Config>
+
+  <Config Name="In-Progress Boost Window (days)" Target="INPROGRESS_BOOST_WINDOW_DAYS" Default="7" Mode="" Description="A new episode of a season someone played within this many days is raised to High priority in SABnzbd. 0 = off." Type="Variable" Display="advanced" Required="false" Mask="false">7</Config>
+
+  <Config Name="Auto-Import Blocked Downloads" Target="AUTO_IMPORT_BLOCKED" Default="true" Mode="" Description="Import downloads that Sonarr or Radarr hold back with 'matched by ID, manual import required'. Files they rejected themselves are never forced. Movies need Radarr URL + API key." Type="Variable" Display="advanced" Required="false" Mask="false">true</Config>
+
+  <Config Name="Max Webhook Connections" Target="MAX_WEBHOOK_CONNECTIONS" Default="8" Mode="" Description="Concurrent connections the webhook listener accepts (at least 2); extra connections are dropped." Type="Variable" Display="advanced" Required="false" Mask="false">8</Config>
+
+  <Config Name="Max Pending Webhooks" Target="MAX_PENDING_WEBHOOKS" Default="50" Mode="" Description="Series that may wait for a webhook worker before the listener answers 503. The regular poll picks up the rest." Type="Variable" Display="advanced" Required="false" Mask="false">50</Config>
+
+  <Config Name="Poll Run Timeout (minutes)" Target="SCRIPT_TIMEOUT_MINUTES" Default="30" Mode="" Description="A poll or webhook run is stopped after this many minutes." Type="Variable" Display="advanced" Required="false" Mask="false">30</Config>
+
+  <Config Name="Discovery Run Timeout (seconds)" Target="TRAKT_SCRIPT_TIMEOUT" Default="300" Mode="" Description="A discovery run is stopped after this many seconds. With AI discovery, set it to at least AI Timeout + 120 (600 for the default AI timeout)." Type="Variable" Display="advanced" Required="false" Mask="false">300</Config>
 
   <!-- ═══════════════════════════════════════════════════════════════ -->
   <!-- TRAKT DISCOVERY — CORE                                          -->
   <!-- ═══════════════════════════════════════════════════════════════ -->
 
-  <Config Name="Trakt Client ID" Target="TRAKT_CLIENT_ID" Default="" Mode="" Description="Trakt API client ID. Create a free app at https://trakt.tv/oauth/applications — set Redirect URI to urn:ietf:wg:oauth:2.0:oob and leave checkin/scrobble unchecked." Type="Variable" Display="always" Required="false" Mask="false"></Config>
+  <Config Name="Trakt Client ID" Target="TRAKT_CLIENT_ID" Default="" Mode="" Description="Trakt API client ID. Create a free app at https://trakt.tv/oauth/applications — set Redirect URI to urn:ietf:wg:oauth:2.0:oob and leave checkin/scrobble unchecked." Type="Variable" Display="always" Required="false" Mask="true"></Config>
 
   <Config Name="Trakt Client Secret" Target="TRAKT_CLIENT_SECRET" Default="" Mode="" Description="Trakt API client secret from your app at https://trakt.tv/oauth/applications." Type="Variable" Display="always" Required="false" Mask="true"></Config>
 
-  <Config Name="Trakt Discovery Enabled" Target="TRAKT_DISCOVERY_ENABLED" Default="false" Mode="" Description="Enable automated daily Trakt content discovery. Requires Trakt Client ID and Secret. After first start, run: docker exec cascade-media python -u /app/trakt_discovery.py auth" Type="Variable" Display="always" Required="false" Mask="false">false</Config>
+  <Config Name="Trakt Discovery Enabled" Target="TRAKT_DISCOVERY_ENABLED" Default="false" Mode="" Description="Enable automated daily Trakt content discovery. Requires Trakt Client ID and Secret. After first start, press Connect Trakt in the web GUI, or run: docker exec cascade-media python -u /app/trakt_discovery.py auth" Type="Variable" Display="always" Required="false" Mask="false">false</Config>
 
   <Config Name="Trakt Discovery Time" Target="TRAKT_DISCOVERY_TIME" Default="00:00" Mode="" Description="Time of day to run discovery in HH:MM 24-hour format, interpreted in TRAKT_DISCOVERY_TZ timezone." Type="Variable" Display="always" Required="false" Mask="false">00:00</Config>
 
@@ -112,7 +126,7 @@
 
   <Config Name="Discover Movies" Target="TRAKT_DISCOVER_MOVIES" Default="true" Mode="" Description="Include movies in Trakt discovery." Type="Variable" Display="advanced" Required="false" Mask="false">true</Config>
 
-  <Config Name="Trakt Lists" Target="TRAKT_LISTS" Default="recommended,watchlist,trending,popular,anticipated" Mode="" Description="Comma-separated Trakt lists to pull from, processed in this order. Personalised lists (recommended, watchlist) first ensures they get priority when request limits are hit. Options: recommended, watchlist, trending, popular, anticipated." Type="Variable" Display="advanced" Required="false" Mask="false">recommended,watchlist,trending,popular,anticipated</Config>
+  <Config Name="Trakt Lists" Target="TRAKT_LISTS" Default="recommended,watchlist,trending,popular,anticipated" Mode="" Description="Comma-separated Trakt lists to pull from, processed in this order. Personalised lists (recommended, watchlist) first ensures they get priority when request limits are hit. Options: recommended, watchlist, trending, popular, anticipated, ai (needs a Gemini API Key, see AI Discovery below)." Type="Variable" Display="advanced" Required="false" Mask="false">recommended,watchlist,trending,popular,anticipated</Config>
 
   <Config Name="Min Trakt Rating" Target="TRAKT_MIN_RATING" Default="7.0" Mode="" Description="Skip items with a Trakt rating below this value. This is a hard floor — always enforced, even with premium bypass." Type="Variable" Display="advanced" Required="false" Mask="false">7.0</Config>
 
@@ -130,11 +144,11 @@
 
   <Config Name="Content Rating Block-list" Target="FILTER_EXCLUDE_CONTENT_RATINGS" Default="" Mode="" Description="Block items with these content ratings (comma-separated). Example: TV-Y,TV-Y7,G,PG to exclude children content. No TMDB key required." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
 
-  <Config Name="Max Requests Per Cycle" Target="TRAKT_MAX_REQUESTS_PER_CYCLE" Default="10" Mode="" Description="Maximum new Seerr requests per discovery cycle. Split evenly between shows and movies unless per-type limits are set." Type="Variable" Display="advanced" Required="false" Mask="false">10</Config>
+  <Config Name="Max Requests Per Cycle" Target="TRAKT_MAX_REQUESTS_PER_CYCLE" Default="10" Mode="" Description="Maximum new Seerr requests per discovery cycle. Split evenly between shows and movies while both limits below are 0." Type="Variable" Display="advanced" Required="false" Mask="false">10</Config>
 
-  <Config Name="Max Show Requests Per Cycle" Target="TRAKT_MAX_SHOW_REQUESTS" Default="5" Mode="" Description="Maximum TV show requests per discovery cycle. Overrides the even split from TRAKT_MAX_REQUESTS_PER_CYCLE." Type="Variable" Display="advanced" Required="false" Mask="false">5</Config>
+  <Config Name="Max Show Requests Per Cycle" Target="TRAKT_MAX_SHOW_REQUESTS" Default="0" Mode="" Description="Maximum TV show requests per discovery cycle. 0 = no own limit: half of Max Requests Per Cycle, or all of it if only the movie limit is set." Type="Variable" Display="advanced" Required="false" Mask="false">0</Config>
 
-  <Config Name="Max Movie Requests Per Cycle" Target="TRAKT_MAX_MOVIE_REQUESTS" Default="5" Mode="" Description="Maximum movie requests per discovery cycle. Overrides the even split from TRAKT_MAX_REQUESTS_PER_CYCLE." Type="Variable" Display="advanced" Required="false" Mask="false">5</Config>
+  <Config Name="Max Movie Requests Per Cycle" Target="TRAKT_MAX_MOVIE_REQUESTS" Default="0" Mode="" Description="Maximum movie requests per discovery cycle. 0 = no own limit: half of Max Requests Per Cycle, or all of it if only the show limit is set." Type="Variable" Display="advanced" Required="false" Mask="false">0</Config>
 
   <Config Name="Items Per List" Target="TRAKT_ITEMS_PER_LIST" Default="20" Mode="" Description="How many items to fetch from each Trakt list per discovery cycle." Type="Variable" Display="advanced" Required="false" Mask="false">20</Config>
 
@@ -144,7 +158,7 @@
 
   <Config Name="Cross-List Targets" Target="TRAKT_CROSS_LIST_TARGETS" Default="trending" Mode="" Description="Comma-separated lists that provide the 'popularity signal' for cross-list priority. Items must also appear on a source list to qualify. Options: trending, popular, anticipated." Type="Variable" Display="advanced" Required="false" Mask="false">trending</Config>
 
-  <Config Name="Seerr Recheck Days" Target="TRAKT_SEERR_RECHECK_DAYS" Default="365" Mode="" Description="Days before a skipped-exists record expires so auto-deleted content (e.g. purged by Jellysweep) can re-enter the discovery pipeline. Set to 0 for permanent (never re-check)." Type="Variable" Display="advanced" Required="false" Mask="false">365</Config>
+  <Config Name="Seerr Recheck Days" Target="TRAKT_SEERR_RECHECK_DAYS" Default="365" Mode="" Description="Days before a skipped-exists record expires so content a cleanup tool removed (e.g. Maintainerr or Jellysweep) can re-enter the discovery pipeline. Set to 0 for permanent (never re-check)." Type="Variable" Display="advanced" Required="false" Mask="false">365</Config>
 
   <!-- ═══════════════════════════════════════════════════════════════ -->
   <!-- TRAKT DISCOVERY — PREMIUM BYPASS                                -->
@@ -162,7 +176,7 @@
   <!-- TMDB FILTERS (optional — requires free TMDB API key)            -->
   <!-- ═══════════════════════════════════════════════════════════════ -->
 
-  <Config Name="TMDB API Key" Target="TMDB_API_KEY" Default="" Mode="" Description="Optional TMDB API key. Unlocks episode count, show status, show type, network, season count, and original language filters. Get a free key at https://www.themoviedb.org/settings/api (free account required)." Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
+  <Config Name="TMDB API Key" Target="TMDB_API_KEY" Default="" Mode="" Description="Optional TMDB API key. Unlocks the episode count, show status, show type, network, streaming provider, season count and original language filters. Get a free key at https://www.themoviedb.org/settings/api (free account required)." Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
 
   <Config Name="TMDB Max Episodes" Target="TMDB_MAX_EPISODES" Default="0" Mode="" Description="Skip shows with more total episodes than this number. 0 = disabled. Requires TMDB_API_KEY." Type="Variable" Display="advanced" Required="false" Mask="false">0</Config>
 
@@ -170,7 +184,7 @@
 
   <Config Name="TMDB Exclude Show Types" Target="TMDB_EXCLUDE_SHOW_TYPES" Default="" Mode="" Description="Skip shows of these TMDB types (comma-separated). Options: Scripted,Miniseries,Documentary,Reality,News,Talk Show. Requires TMDB_API_KEY." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
 
-  <Config Name="TMDB Allowed Networks" Target="TMDB_ALLOWED_NETWORKS" Default="" Mode="" Description="Only allow shows from these networks (comma-separated, exact TMDB spelling). Examples: HBO,Netflix,AMC,FX,Apple TV,Hulu,Disney+,Showtime. Requires TMDB_API_KEY." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="TMDB Allowed Networks" Target="TMDB_ALLOWED_NETWORKS" Default="" Mode="" Description="Only allow shows from these networks (comma-separated, exact TMDB spelling). Examples: HBO,HBO Max,Netflix,AMC,FX,Apple TV,Hulu,Disney+,Prime Video. Requires TMDB_API_KEY." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
 
   <Config Name="TMDB Disallowed Networks" Target="TMDB_DISALLOWED_NETWORKS" Default="" Mode="" Description="Skip shows from these networks (comma-separated, exact TMDB spelling). Inverse of TMDB_ALLOWED_NETWORKS — blocks any show whose networks include a disallowed name. Note: only checks originating network — for streaming distributors use TMDB_DISALLOWED_PROVIDERS. Examples: Netflix,Hulu,Disney+. Requires TMDB_API_KEY." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
 
@@ -183,28 +197,60 @@
   <Config Name="TMDB Original Language" Target="TMDB_ORIGINAL_LANGUAGE" Default="" Mode="" Description="Filter by original production language (comma-separated ISO 639-1 codes). More accurate than TRAKT_LANGUAGES. Applies to both shows AND movies. Examples: en, en,fr, ko,ja. Requires TMDB_API_KEY." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
 
   <!-- ═══════════════════════════════════════════════════════════════ -->
+  <!-- AI DISCOVERY (optional — requires a Gemini API key)             -->
+  <!-- ═══════════════════════════════════════════════════════════════ -->
+
+  <Config Name="Gemini API Key" Target="GEMINI_API_KEY" Default="" Mode="" Description="Optional. Enables the 'ai' discovery source (add 'ai' to TRAKT_LISTS). Your watch history and library titles are sent to Google Gemini — see the README's AI discovery privacy notes before enabling." Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
+
+  <Config Name="AI Model" Target="AI_MODEL" Default="gemini-flash-latest" Mode="" Description="Gemini model. The default always points to Google's latest stable Flash model." Type="Variable" Display="advanced" Required="false" Mask="false">gemini-flash-latest</Config>
+
+  <Config Name="AI Web Search" Target="AI_WEB_SEARCH" Default="true" Mode="" Description="Let the model look up what is popular right now with Google Search. One such call per discovery cycle." Type="Variable" Display="advanced" Required="false" Mask="false">true</Config>
+
+  <Config Name="AI History Items" Target="AI_HISTORY_ITEMS" Default="50" Mode="" Description="How many recently watched titles to send, per type (shows and movies)." Type="Variable" Display="advanced" Required="false" Mask="false">50</Config>
+
+  <Config Name="AI Suggestions Multiplier" Target="AI_SUGGESTIONS_MULTIPLIER" Default="3" Mode="" Description="How many titles to ask for, as a multiple of the request limit per type. Most suggestions are dropped by your filters." Type="Variable" Display="advanced" Required="false" Mask="false">3</Config>
+
+  <Config Name="AI Timeout (seconds)" Target="AI_TIMEOUT_SECONDS" Default="300" Mode="" Description="Longest wait for the AI's answer. Keep Discovery Run Timeout at least 120 seconds above this." Type="Variable" Display="advanced" Required="false" Mask="false">300</Config>
+
+  <Config Name="AI Min Rating" Target="AI_MIN_RATING" Default="" Mode="" Description="Minimum Trakt rating for AI suggestions only. Empty = same as Min Trakt Rating. Lower it (e.g. 6.5) to let new titles through." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+
+  <Config Name="AI Min Votes" Target="AI_MIN_VOTES" Default="" Mode="" Description="Minimum number of Trakt votes for AI suggestions only. Empty = same as Min Vote Count. Lower it (e.g. 20) for titles that just came out." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+
+  <Config Name="AI Taste Profile" Target="AI_PROFILE" Default="false" Mode="" Description="Add taste statistics, computed in the container, to the AI prompt: genres, themes, actors, rewatches." Type="Variable" Display="advanced" Required="false" Mask="false">false</Config>
+
+  <Config Name="AI Profile Jellyfin User" Target="AI_PROFILE_JELLYFIN_USER" Default="" Mode="" Description="Jellyfin user (display name or ID) whose favorites and binges feed the taste profile. Empty = Trakt and TMDB only." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+
+  <Config Name="AI Profile Half-Life (days)" Target="AI_PROFILE_HALF_LIFE_DAYS" Default="90" Mode="" Description="In the taste profile, something watched this many days ago counts half as much as something watched today." Type="Variable" Display="advanced" Required="false" Mask="false">90</Config>
+
+  <!-- ═══════════════════════════════════════════════════════════════ -->
   <!-- ALERTS                                                          -->
   <!-- ═══════════════════════════════════════════════════════════════ -->
 
-  <Config Name="Alert Webhook URL" Target="ALERT_WEBHOOK_URL" Default="" Mode="" Description="Optional Discord or Slack webhook URL. Fires ONLY on Trakt token refresh failure requiring manual re-authentication. Routine expiry warnings go to the container log only." Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
+  <Config Name="Alert Webhook URL" Target="ALERT_WEBHOOK_URL" Default="" Mode="" Description="Optional Discord, Slack or ntfy.sh webhook URL. Alerts are sent when Trakt needs a new sign-in, the database is read-only, AI discovery or the favorites job fails, or something stops without a word (no discovery run, a service that does not answer, a hanging playback check)." Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
 
-  <Config Name="Alert Email (SMTP) User" Target="SMTP_USER" Default="" Mode="" Description="Optional SMTP username for alert emails (e.g. your Gmail address). See .env.example for SMTP_HOST / SMTP_PORT / SMTP_USE_TLS." Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
+  <Config Name="Alert Email (SMTP) Host" Target="SMTP_HOST" Default="" Mode="" Description="Optional SMTP server for alert emails (e.g. smtp.gmail.com). Emails also need Alert Email To and From." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
 
-  <Config Name="Alert Email (SMTP) Password" Target="SMTP_PASS" Default="" Mode="" Description="Optional SMTP password / Gmail App Password for alert emails. The server certificate is verified." Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
+  <Config Name="Alert Email (SMTP) Port" Target="SMTP_PORT" Default="587" Mode="" Description="SMTP port: 587 with STARTTLS, usually 465 without." Type="Variable" Display="advanced" Required="false" Mask="false">587</Config>
+
+  <Config Name="Alert Email (SMTP) Use TLS" Target="SMTP_USE_TLS" Default="true" Mode="" Description="true = STARTTLS. false = encrypted from the first byte (SMTPS). The server certificate is verified either way." Type="Variable" Display="advanced" Required="false" Mask="false">true</Config>
+
+  <Config Name="Alert Email (SMTP) User" Target="SMTP_USER" Default="" Mode="" Description="Optional SMTP username for alert emails (e.g. your Gmail address)." Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
+
+  <Config Name="Alert Email (SMTP) Password" Target="SMTP_PASS" Default="" Mode="" Description="Optional SMTP password for alert emails (for Gmail, an App Password)." Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
 
   <Config Name="Alert Email To" Target="ALERT_EMAIL_TO" Default="" Mode="" Description="Optional recipient address for alert emails." Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
 
   <Config Name="Alert Email From" Target="ALERT_EMAIL_FROM" Default="" Mode="" Description="Optional sender address for alert emails." Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
 
+  <Config Name="Alert Email Subject Prefix" Target="ALERT_EMAIL_SUBJECT_PREFIX" Default="[Cascade Media Alert]" Mode="" Description="Starts the subject of every alert email, handy for mail filters." Type="Variable" Display="advanced" Required="false" Mask="false">[Cascade Media Alert]</Config>
+
   <!-- ═══════════════════════════════════════════════════════════════ -->
   <!-- OPTIONAL INTEGRATIONS                                           -->
   <!-- ═══════════════════════════════════════════════════════════════ -->
 
-  <Config Name="Radarr URL" Target="RADARR_URL" Default="" Mode="" Description="Optional. Enables matched-by-ID auto-import for movies and the favorites job (e.g. http://radarr:7878)." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="Radarr URL" Target="RADARR_URL" Default="" Mode="" Description="Optional. Enables matched-by-ID auto-import for movies and the favorites job, and tells AI discovery which movies you have (e.g. http://radarr:7878)." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
 
   <Config Name="Radarr API Key" Target="RADARR_API_KEY" Default="" Mode="" Description="Optional Radarr API key (Settings > General > API Key)." Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
-
-  <Config Name="Gemini API Key" Target="GEMINI_API_KEY" Default="" Mode="" Description="Optional. Enables the 'ai' discovery source (add 'ai' to TRAKT_LISTS). Your watch history and library titles are sent to Google Gemini — see the README's AI discovery privacy notes before enabling." Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
 
   <!-- ═══════════════════════════════════════════════════════════════ -->
   <!-- FAVORITES JOB (v1.12.0)                                         -->
@@ -218,7 +264,7 @@
 
   <Config Name="Favorites To Profile" Target="FAVORITES_TO_PROFILE" Default="" Mode="" Description="Radarr quality profile NAME a hearted movie is moved to. Required when the favorites job is enabled." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
 
-  <Config Name="Favorites Tag" Target="FAVORITES_TAG" Default="favorites" Mode="" Description="Tag written to Radarr and Sonarr for hearted titles (created if missing). Lowercase a-z, 0-9 and '-'. Add the same tag to your cleanup tool's exclusion list." Type="Variable" Display="advanced" Required="false" Mask="false">favorites</Config>
+  <Config Name="Favorites Tag" Target="FAVORITES_TAG" Default="favorites" Mode="" Description="Tag written to Radarr and Sonarr for hearted titles (created if missing). Lowercase a-z, 0-9 and '-'. Make your cleanup tool (e.g. Maintainerr or Jellysweep) skip titles with this tag." Type="Variable" Display="advanced" Required="false" Mask="false">favorites</Config>
 
   <Config Name="Favorites Tag Series" Target="FAVORITES_TAG_SERIES" Default="true" Mode="" Description="true = hearting a show, season or episode tags the whole series in Sonarr (TV quality is never changed). false = movies only." Type="Variable" Display="advanced" Required="false" Mask="false">true</Config>
 

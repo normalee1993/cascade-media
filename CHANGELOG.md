@@ -6,7 +6,58 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-## [v1.13.1] - 2026-12-22
+## [v1.13.2] - 2026-12-24
+
+A safer base for the releases that follow: the container now says when a part of it silently stops, and the documents agree with the code again. No setting changes, and nothing works differently on your side.
+
+### Added
+- **Alerts for silent stops**, through the mail and webhook channels you already use:
+  - no discovery run finished successfully for 26 hours;
+  - three good runs in a row requested no title;
+  - Sonarr, Radarr, Jellyfin, SABnzbd or Seerr has not answered for 3 hours, or refuses the API key (and a second message when it works again);
+  - the playback check hung twice within a day, or is switched off;
+  - the database can't be opened, read or written.
+
+  All but the last are remembered across restarts: one message, a reminder after three days, at most six a day. The first start after the update sends nothing.
+- **`ops.py`, tools for the data folder:** `backup`, `verify`, `report`, `set`, `restart`, `rehearsal` and `restore`. Backups are safe while the container runs, and neither the screen nor the list inside a backup shows a password or key. See the README's [Back Up, Check and Restore](./README.md#back-up-check-and-restore).
+- **`--dry-run`** for `media_automation.py`, `trakt_discovery.py` and `favorites.py`. It also wins over a `DRY_RUN` value saved in the web GUI, which `docker exec -e DRY_RUN=true` never did.
+- **`discover` has exit codes:** 0 normal, 1 missing setting or unexpected error, 3 database read-only, 4 no watched history readable. Each scheduled run is recorded (new table `job_runs`: time, result, number of requests, no titles).
+- **Shared modules** for the coming releases: `version.py`, `settings.py` (settings read live, no restart needed), `db.py` (new tables `app_state` and `job_runs`) and `alerts.py`.
+- **`tests/test_docs_sync.py`** fails when a setting, a default, a table or a changelog link is missing in one of the documents.
+
+### Fixed
+- **A failed request to Seerr no longer blocks a title for a year.** It was stored as "already there" and only looked at again after `TRAKT_SEERR_RECHECK_DAYS`. Now nothing is stored, and the title gets its chance the next night.
+- **Dry runs of discovery no longer write to the list of discovered titles.** Skipped titles were recorded even with `DRY_RUN=true`.
+- **Dry runs leave nothing behind that changes a later real run.** `reprocess` cleared the show's rows, so the next poll searched for its seasons again; a simulated boost made the real one skip the season; rows of removed shows were deleted. `auth`, `reauth` and `reset` refuse `--dry-run`.
+- **Discovery stops right away when no watched history can be read,** instead of asking Trakt's lists and the AI first.
+- **SABnzbd priorities count as set only if SABnzbd confirms it.** Any answer used to count as success.
+- **The AI prompt names the right rating limit** (`AI_MIN_RATING`; it said `TRAKT_MIN_RATING`).
+- **`NEW_SERIES_LOOKBACK_HOURS` defaults to 48 everywhere.** The code and the settings page said 24, the documents 48.
+- **Alert settings changed in the web GUI also reach favorites alerts** without a restart.
+
+### Changed
+- **Memory limit 768 MB** (was 256 MB) in `docker-compose.yml`. A poll, a webhook and a discovery run can be busy at the same time, and the old limit was too tight for that. If memory still runs out, a child run is stopped, not the scheduler.
+- **The playback loop runs in steps**, each with its own error boundary and, except for the playback check itself, a time limit. The log says which step hung.
+- **The image copies every Python file in the root**, so a new module can't be forgotten in the `Dockerfile`.
+- **Unraid template:** the 21 missing settings were added (AI discovery, mail server, timeouts, webhook limits, web GUI port and others). The Trakt client ID is masked like the other keys.
+- **`TRAKT_MAX_SHOW_REQUESTS` and `TRAKT_MAX_MOVIE_REQUESTS` are `0` in `.env.example` and the template**, like the default in the code. With the standard maximum of 10 that gives the same 5 + 5 as before.
+
+### Documentation
+- README, SYSTEM_DOCUMENTATION, `.env.example`, the settings page's help texts and the Unraid template were compared with the code line by line. The most useful corrections:
+  - The network names are `HBO Max` and `Prime Video`. A filter that still says `Max` or `Amazon Prime Video` matches nothing.
+  - The recovery command for a read-only database could not work any more since v1.11.0. The new one runs on the host.
+  - `SABNZBD_URL` is optional; alerts are sent for more than the Trakt sign-in; up to three webhooks run side by side.
+- Release dates of v1.1.0, v1.4.0, v1.7.0, v1.8.0, v1.8.1, v1.11.0 and v1.13.1 corrected to the day of the release.
+
+### Upgrade notes
+- `docker-compose.yml` changed (memory limit), so `./update.sh` stops and shows the difference; run it again with `--yes`.
+- If `TMDB_DISALLOWED_NETWORKS` or `TMDB_ALLOWED_NETWORKS` contains `Max` or `Amazon Prime Video`, change it to `HBO Max` or `Prime Video`.
+- Going back to v1.13.1 needs no change to the database; it ignores the two new tables.
+
+### Notes
+- SemVer: PATCH. No new settings. 725 unit tests.
+
+## [v1.13.1] - 2026-12-24
 
 ### Fixed
 - **Discovery knew only part of your Trakt history.** In mid-2026 Trakt began sending long lists in pages of 100, and the container read only the first page. The "already watched" check, the AI prompt and the taste profile saw at most 100 movies and 100 shows, so titles watched longer ago could be requested again. Every page is now read for watch history, ratings and the watchlist. If any page fails, that media type is skipped for the run, exactly as when the whole fetch failed before.
@@ -91,7 +142,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Notes
 - SemVer: PATCH. 331 unit tests.
 
-## [v1.11.0] - 2026-11-05
+## [v1.11.0] - 2026-12-19
 
 Security and correctness release from a full-repo security review plus a review of v1.10.0: 41 security findings and 15 taste-profile findings, each confirmed by two independent verifiers. **One breaking change:** Sonarr webhooks now need a shared secret.
 
@@ -151,7 +202,7 @@ Statistical taste profile for AI discovery: a locally computed, recency-weighted
 
 ### Notes
 - SemVer: MINOR — inert unless `AI_PROFILE=true`; profile failure of any kind degrades to the profile-less prompt with a warning.
-- Verified via isolated DRY_RUN: profile computed from 200 titles + AzureAperture's Jellyfin state; genre lift renders (`crime 1.7× vs trending`); no negative-backlog line; all suggestion slots filled.
+- Verified via isolated DRY_RUN: profile computed from 200 titles + the user's Jellyfin state; genre lift renders (`crime 1.7× vs trending`); no negative-backlog line; all suggestion slots filled.
 - 243 unit tests pass (34 new across both PRs).
 
 ## [v1.9.0] - 2026-07-14
@@ -172,7 +223,7 @@ AI discovery efficiency: the model now knows what you actually own, and every pr
 - Verified via isolated DRY_RUN: exclusion list 975 titles ("library ok"), prompt contains known-owned spot-checks, all 4 suggestion slots filled with fresh titles, zero owned/watched re-suggestions.
 - 209 unit tests pass (11 new).
 
-## [v1.8.1] - 2026-06-18
+## [v1.8.1] - 2026-06-23
 
 Cascade unlock correctness fixes (caught in production logs) plus validator/docs/deploy finishing touches.
 
@@ -192,7 +243,7 @@ Cascade unlock correctness fixes (caught in production logs) plus validator/docs
 - SemVer: PATCH — primarily bug fixes; the Radarr probe / `update.sh` / README additions are small and backward-compatible.
 - 198 unit tests pass (15 new).
 
-## [v1.8.0] - 2026-06-18
+## [v1.8.0] - 2026-06-17
 
 Tier 2 backlog: operational auto-recovery and alert verification.
 
@@ -207,7 +258,7 @@ Tier 2 backlog: operational auto-recovery and alert verification.
 - SemVer: MINOR — backward-compatible features; auto-import is inert unless the relevant API key is set, and `--verify` is opt-in.
 - 183 unit tests pass (35 new across the two features).
 
-## [v1.7.0] - 2026-06-18
+## [v1.7.0] - 2026-06-17
 
 Tier 1 backlog: a daily-UX boost and a setup-safety command.
 
@@ -268,7 +319,7 @@ Deep-review reliability & security hardening — items 1–5 from the codebase a
 ### Upgrade notes
 - ⚠ The container rename needs a one-time **stop → rm → recreate** (a plain restart won't adopt the new name). Keep the same data-volume mapping — the SQLite DB and Trakt token live on the host volume and survive the rename. Item 2's DB migration is automatic and idempotent; no manual step.
 
-## [v1.4.0] - 2026-06-11
+## [v1.4.0] - 2026-06-10
 
 ### Added
 - **AI prompt is now aware of your platform blocklist.** `build_ai_prompt` receives `TMDB_DISALLOWED_NETWORKS` + `TMDB_DISALLOWED_PROVIDERS` and instructs Gemini not to suggest titles exclusive to those platforms. In live testing this was the single biggest improvement: a config blocking Netflix/Apple TV/Max/HBO went from **0 requests** (every AI pick landed on a blocked platform) to a **fully-filled budget** of acclaimed, on-platform, taste-matched titles.
@@ -380,7 +431,7 @@ Major operator-facing improvements: graceful container lifecycle, runtime harden
 - Bind-mount data directory must be writable by UID 99 GID 100. On Unraid this is automatic. On other hosts: `chown -R 99:100 /path/to/data/dir` before recreating the container.
 - No environment-variable changes required.
 
-## [v1.1.0] - 2026-05-13
+## [v1.1.0] - 2026-05-12
 
 First post-v1.0.0 release. Bundles all interim feature and fix work since the initial release.
 
@@ -413,6 +464,8 @@ Initial public release.
 - **Docker image** published to GHCR (`ghcr.io/normalee1993/cascade-media`).
 - **Unraid Community Applications template** in `templates/cascade-media.xml`.
 
+[v1.13.2]: https://github.com/normalee1993/cascade-media/releases/tag/v1.13.2
+[v1.13.1]: https://github.com/normalee1993/cascade-media/releases/tag/v1.13.1
 [v1.13.0]: https://github.com/normalee1993/cascade-media/releases/tag/v1.13.0
 [v1.12.1]: https://github.com/normalee1993/cascade-media/releases/tag/v1.12.1
 [v1.12.0]: https://github.com/normalee1993/cascade-media/releases/tag/v1.12.0

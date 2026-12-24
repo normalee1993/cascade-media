@@ -20,9 +20,10 @@ import sys
 import re
 import logging
 import sqlite3
-import ssl
 from datetime import datetime, timedelta, timezone
 
+import alerts
+import db
 import taste_profile
 from security_utils import (clamp_retry_after, jellyfin_auth_headers, redact, redact_exception,
                             same_host_redirect,
@@ -121,8 +122,6 @@ FILTER_CONTENT_RATINGS = parse_env_list("FILTER_CONTENT_RATINGS")
 FILTER_EXCLUDE_CONTENT_RATINGS = parse_env_list("FILTER_EXCLUDE_CONTENT_RATINGS")
 
 # TMDB (optional — enables episode count, show status, show type, network, season filters)
-# ⚠ BREAKING CHANGE (v8): TRAKT_MAX_EPISODES → TMDB_MAX_EPISODES
-#                          TRAKT_ALLOWED_SHOW_STATUS → TMDB_ALLOWED_SHOW_STATUS
 TMDB_API_KEY = os.getenv("TMDB_API_KEY", "")
 TMDB_MAX_EPISODES = get_int_env("TMDB_MAX_EPISODES", 0)  # 0 = disabled
 TMDB_ALLOWED_SHOW_STATUS = parse_env_list("TMDB_ALLOWED_SHOW_STATUS")
@@ -400,89 +399,24 @@ def trakt_post(endpoint, data=None, headers_override=None):
     return _api_request_with_retry(requests.post, f"{TRAKT_BASE_URL}{endpoint}", headers, json=data)
 
 
-def _send_alert_email(subject, body):
-    """Send alert via SMTP. No-op if SMTP config is incomplete.
+def _alert_cfg():
+    """This module's alert settings, in the form alerts.py takes them."""
+    return {"ALERT_WEBHOOK_URL": ALERT_WEBHOOK_URL, "ALERT_EMAIL_TO": ALERT_EMAIL_TO,
+            "ALERT_EMAIL_FROM": ALERT_EMAIL_FROM, "ALERT_EMAIL_SUBJECT_PREFIX": ALERT_EMAIL_SUBJECT_PREFIX,
+            "SMTP_HOST": SMTP_HOST, "SMTP_PORT": SMTP_PORT, "SMTP_USER": SMTP_USER,
+            "SMTP_PASS": SMTP_PASS, "SMTP_USE_TLS": SMTP_USE_TLS}
 
-    Returns None if email isn't configured (nothing attempted), True if the
-    message was handed to the SMTP server without error, or False if the send
-    raised. SMTP has no HTTP-style status code, so "success" means send_message
-    completed without an exception (and, per RFC 5321, the server accepted at
-    least one recipient — smtplib raises SMTPRecipientsRefused otherwise).
-    Existing callers ignore the return value, so their behavior is unchanged.
-    """
-    if not (SMTP_HOST and ALERT_EMAIL_TO and ALERT_EMAIL_FROM):
-        return None
-    import smtplib
-    from email.message import EmailMessage
-    full_subject = f"{ALERT_EMAIL_SUBJECT_PREFIX} {subject}".strip()
-    msg = EmailMessage()
-    msg["Subject"] = full_subject
-    msg["From"] = ALERT_EMAIL_FROM
-    msg["To"] = ALERT_EMAIL_TO
-    msg.set_content(body)
-    try:
-        # Verify the server certificate + hostname: without a context smtplib
-        # uses an unverified one, handing SMTP_PASS to any on-path MITM (S22).
-        tls_context = ssl.create_default_context()
-        if SMTP_USE_TLS:
-            with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=15) as s:
-                s.starttls(context=tls_context)
-                if SMTP_USER and SMTP_PASS:
-                    s.login(SMTP_USER, SMTP_PASS)
-                s.send_message(msg)
-        else:
-            with smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=15, context=tls_context) as s:
-                if SMTP_USER and SMTP_PASS:
-                    s.login(SMTP_USER, SMTP_PASS)
-                s.send_message(msg)
-        log.info(f"Alert email sent to {ALERT_EMAIL_TO}")
-        return True
-    except Exception as e:
-        log.warning(f"Alert email failed: {_redact_secrets(e)}")
-        return False
+
+def _send_alert_email(subject, body):
+    """Send an alert by email: None = not set up, True = sent, False = failed.
+    The code lives in alerts.send_mail()."""
+    return alerts.send_mail(subject, body, cfg=_alert_cfg(), logger=log)
 
 
 def _send_alert_webhook(message, subject="Token refresh failure"):
-    """Fire optional alerts on token failure.
-
-    Fans out to both webhook (Discord/Slack/ntfy.sh) and email channels — either
-    or both may be configured. Name kept for backward compatibility with callers.
-
-    Returns a per-channel result dict so callers that care about delivery (the
-    `test-alert --verify` path) can report it. Each value is one of:
-      None    — channel not configured, nothing attempted
-      a tuple (ok: bool, status) — channel attempted; `status` is the HTTP
-                status code for the webhook (or None on a transport exception)
-                and the literal string "sent"/"error" for email (SMTP has no
-                HTTP status). Existing callers ignore this return value, so
-                their fire-and-forget behavior is unchanged.
-    """
-    webhook_result = None
-    if ALERT_WEBHOOK_URL:
-        payload = {"content": message, "text": message}
-        try:
-            resp = requests.post(ALERT_WEBHOOK_URL, json=payload, timeout=10)
-            status = getattr(resp, "status_code", None)
-            ok = status is not None and 200 <= status < 300
-            if ok:
-                log.info("Alert webhook sent")
-            else:
-                log.warning(f"Alert webhook returned non-2xx status: {status}")
-            webhook_result = (ok, status)
-        except Exception as e:
-            # The exception string can embed the full ALERT_WEBHOOK_URL, which
-            # for Discord/Slack includes a secret token. Log only the exception
-            # type so the token never lands in `docker logs`.
-            log.warning(f"Alert webhook failed: {type(e).__name__}")
-            webhook_result = (False, None)
-
-    email_ok = _send_alert_email(subject, message)
-    if email_ok is None:
-        email_result = None
-    else:
-        email_result = (email_ok, "sent" if email_ok else "error")
-
-    return {"webhook": webhook_result, "email": email_result}
+    """Send an alert to webhook and email, whichever are set up. Name kept for
+    its callers; the code and the meaning of the result are in alerts.deliver()."""
+    return alerts.deliver(subject, message, cfg=_alert_cfg(), send_email=_send_alert_email, logger=log)
 
 
 def _send_alert_once(flag_name, message, subject="Token refresh failure"):
@@ -718,6 +652,12 @@ def init_db():
                 )
             """)
             conn.commit()
+            try:
+                db.ensure_schema(conn)
+            except sqlite3.OperationalError as e:
+                # check_db_writable() comes next and says what to do.
+                if "readonly" not in str(e).lower():
+                    raise
             return conn
         except sqlite3.OperationalError as e:
             if "locked" in str(e) and attempt < max_retries - 1:
@@ -778,7 +718,7 @@ def check_db_writable(conn):
             "Token refreshes and discovery state cannot be persisted.\n"
             "Fix on the Unraid host:\n"
             "  chown 99:users /mnt/user/appdata/media-automation/data/media_automation.db\n"
-            "  chmod 664 /mnt/user/appdata/media-automation/data/media_automation.db"
+            "  chmod 660 /mnt/user/appdata/media-automation/data/media_automation.db"
         )
         log.error(msg)
         _send_alert_once("readonly_db_alert_fired", msg, subject="Database readonly")
@@ -1171,7 +1111,7 @@ def build_ai_prompt(history, trakt_trending, tmdb_trending, exclusions, n_shows,
         lines.extend(f"- {sanitize_prompt_text(e, 200)}" for e in exclusions)
     lines.append("Also never suggest anything already in the watch history above.")
 
-    hints = [f"Prefer titles rated {TRAKT_MIN_RATING}+ on Trakt with substantial vote counts."]
+    hints = [f"Prefer titles rated {AI_MIN_RATING}+ on Trakt with substantial vote counts."]
     if TRAKT_LANGUAGES:
         hints.append(f"Prefer content originally in: {TRAKT_LANGUAGES}.")
     if TRAKT_YEARS:
@@ -1633,8 +1573,20 @@ def check_seerr_status(media_type, tmdb_id):
         return False
 
 
+# Titles Seerr answered with 409 in this run: it has them already.
+_seerr_conflicts = set()
+
+
+def seerr_refusal(media_type, tmdb_id):
+    """Why request_via_seerr() just returned False: 'exists' if Seerr has the
+    title already, otherwise 'failed' (no answer, an error, a quota)."""
+    return "exists" if (media_type, tmdb_id) in _seerr_conflicts else "failed"
+
+
 def request_via_seerr(media_type, tmdb_id, title):
-    """Request content through Seerr. Returns True if successful."""
+    """Request content through Seerr. Returns True if successful; after False,
+    seerr_refusal() tells why."""
+    _seerr_conflicts.discard((media_type, tmdb_id))
     if media_type == "show":
         payload = {"mediaType": "tv", "mediaId": tmdb_id, "seasons": [1]}
     else:
@@ -1657,6 +1609,7 @@ def request_via_seerr(media_type, tmdb_id, title):
     except requests.exceptions.HTTPError as e:
         if e.response is not None and e.response.status_code == 409:
             log.info(f"Already requested: '{title}' (TMDB:{tmdb_id})")
+            _seerr_conflicts.add((media_type, tmdb_id))
             return False
         log.error(f"Seerr request failed for '{title}': {e}")
         return False
@@ -1666,7 +1619,10 @@ def request_via_seerr(media_type, tmdb_id, title):
 
 
 def record_discovered(conn, media_type, trakt_id, tmdb_id, title, source, action, rating):
-    """Record a discovered item in the database."""
+    """Record a discovered item in the database. Not in a dry run: a stored skip
+    would keep the title out of later real runs."""
+    if DRY_RUN:
+        return
     now = datetime.now(timezone.utc).isoformat()
     conn.execute("""
         INSERT OR REPLACE INTO trakt_discovered (media_type, trakt_id, tmdb_id, title, source, discovered_at, action, rating)
@@ -1845,8 +1801,12 @@ def process_discovered_item(conn, item, media_type, source, request_count, max_r
         year_str = f" ({info['year']})" if info.get("year") else ""
         rating_str = f" [{rating:.1f}]" if rating else ""
         log.info(f"[{request_count}/{max_requests}] Discovered & requested: '{title}'{year_str}{rating_str} from {source}")
-    else:
+    elif seerr_refusal(media_type, tmdb_id) == "exists":
         record_discovered(conn, media_type, trakt_id, tmdb_id, title, source, "skipped_exists", rating)
+    else:
+        # Nothing is stored, so the title is looked at again the next night. It
+        # does not count as requested either: the next title gets the slot.
+        log.warning(f"'{title}' could not be requested; it will be looked at again in the next run")
 
     return request_count
 
@@ -2032,15 +1992,24 @@ def _per_type_limits(media_types):
     return {"show": max_show, "movie": max_movie}
 
 
+# Exit codes of `discover`; scheduler.run_trakt_script() turns them into words.
+EXIT_OK, EXIT_ERROR, EXIT_READONLY, EXIT_NO_HISTORY = 0, 1, 3, 4
+
+# Set by discover_content(): no enabled type had a readable watched history, so
+# nothing could be requested at all.
+_no_history = [False]
+
+
 def discover_content(conn):
-    """Main discovery orchestrator. Loops through configured lists and media types."""
+    """Main discovery orchestrator. Loops through configured lists and media types.
+    Returns the number of requests, or None if the settings do not allow a run."""
     if not TRAKT_CLIENT_ID:
         log.error("TRAKT_CLIENT_ID not set. Cannot discover content.")
-        return
+        return None
 
     if not SEERR_URL or not SEERR_API_KEY:
         log.error("SEERR_URL and SEERR_API_KEY required for content requests.")
-        return
+        return None
 
     media_types = []
     if TRAKT_DISCOVER_SHOWS:
@@ -2050,7 +2019,7 @@ def discover_content(conn):
 
     if not media_types:
         log.warning("Neither shows nor movies enabled for discovery")
-        return
+        return None
 
     type_limits = _per_type_limits(media_types)
     type_counts = {"show": 0, "movie": 0}
@@ -2067,6 +2036,12 @@ def discover_content(conn):
 
     # Fetch watch history to skip already-watched content
     watched_ids = fetch_watched_ids(conn)
+    _no_history[0] = all(watched_ids.get(mt) is None for mt in media_types)
+    if _no_history[0]:
+        # Nothing can be requested without knowing what was watched, so the lists
+        # and the AI are not asked either.
+        log.error("The watched history could not be read; nothing is requested this time")
+        return 0
 
     if TRAKT_CROSS_LIST_PRIORITY:
         _discover_two_pass(conn, media_types, type_limits, type_counts, watched_ids)
@@ -2076,6 +2051,7 @@ def discover_content(conn):
     total = sum(type_counts.values())
     parts = [f"{mt}s: {type_counts[mt]}/{type_limits[mt]}" for mt in media_types]
     log.info(f"Discovery cycle complete: {total} new requests ({', '.join(parts)})")
+    return total
 
 
 # ============================================================
@@ -2163,12 +2139,33 @@ def cmd_reset(conn):
     log.info(f"Cleared discovered items table. Request log retained ({row[0]} entries).")
 
 
+def _note_requested(conn, count):
+    """Add the number of requests to the run the scheduler has just opened in
+    job_runs, if there is one. Never fails the run."""
+    try:
+        row = conn.execute("SELECT id FROM job_runs WHERE job = 'discovery' AND finished_at IS NULL "
+                           "AND dry_run = 0 ORDER BY id DESC LIMIT 1").fetchone()
+        if row:
+            db.job_note(conn, row[0], requested=count)
+    except sqlite3.Error as e:
+        log.warning(f"Could not note the number of requests: {e}")
+
+
 def cmd_discover(conn):
-    """Run one discovery cycle."""
+    """Run one discovery cycle. Returns the exit code: 0 only after a normal run."""
     if not check_db_writable(conn):
         log.error("Skipping discovery — database is readonly. See alert for fix.")
-        return
-    discover_content(conn)
+        return EXIT_READONLY
+    _no_history[0] = False
+    requested = discover_content(conn)
+    if requested is None:
+        return EXIT_ERROR
+    if not DRY_RUN:
+        _note_requested(conn, requested)
+    if _no_history[0]:
+        log.error("The watched history could not be read from Trakt, so nothing was requested")
+        return EXIT_NO_HISTORY
+    return EXIT_OK
 
 
 def cmd_test_alert(conn, verify=False):
@@ -2191,8 +2188,7 @@ def cmd_test_alert(conn, verify=False):
         return False
     log.info(f"Sending test alert to: {', '.join(configured)}")
     results = _send_alert_webhook(
-        "This is a test alert from cascade-media. If you received this, your alert plumbing is working. "
-        "Real alerts will fire when the Trakt token refresh fails and re-authentication is required.",
+        "This is a test alert from cascade-media. If you can read it, alerts work.",
         subject="Test alert"
     )
     if not verify:
@@ -2533,7 +2529,11 @@ def main():
     # Tokens, DB and AI artifacts must not be world-readable, also when run via
     # `docker exec` rather than under the scheduler (S25).
     os.umask(0o007)
-    command = sys.argv[1] if len(sys.argv) > 1 else "discover"
+    args = [a for a in sys.argv[1:] if a != "--dry-run"]  # the flag is handled by webui/overlay.py
+    command = args[0] if args else "discover"
+    if "--dry-run" in sys.argv[1:] and command in ("auth", "reauth", "reset"):
+        print(f"'{command}' has no dry run: it always changes the stored data. Nothing was done.")
+        sys.exit(1)
 
     conn = init_db()
     try:
@@ -2548,13 +2548,13 @@ def main():
         elif command == "reset":
             cmd_reset(conn)
         elif command == "discover":
-            cmd_discover(conn)
+            sys.exit(cmd_discover(conn))
         elif command == "test-alert":
-            verify = "--verify" in sys.argv[2:]
+            verify = "--verify" in args[1:]
             success = cmd_test_alert(conn, verify=verify)
             sys.exit(0 if success else 1)
         elif command == "validate":
-            send = "--send" in sys.argv[2:]
+            send = "--send" in args[1:]
             success = cmd_validate(conn, send=send)
             sys.exit(0 if success else 1)
         else:
@@ -2562,6 +2562,7 @@ def main():
             print("Usage: python trakt_discovery.py [auth|reauth|discover|status|reset|test-alert|validate]")
             print("       test-alert [--verify]  (--verify asserts each configured channel delivered)")
             print("       validate [--send]   (--send fires a real test alert)")
+            print("       --dry-run   request nothing and store no titles, whatever DRY_RUN says")
             sys.exit(1)
     finally:
         conn.close()

@@ -33,9 +33,9 @@ services:
         max-size: "10m"
         max-file: "5"
     # Conservative caps so a misbehaving poll/discovery run can't starve a
-    # shared Unraid host. This is a lightweight Python poller — 256MB is ample
-    # headroom; raise only if you see OOM kills in the logs.
-    mem_limit: 256m
+    # shared Unraid host. Up to three child runs can be busy next to the scheduler
+    # and the settings page, so 768MB leaves room for all of them.
+    mem_limit: 768m
     cpus: 1.0
     # Mirrors the Dockerfile HEALTHCHECK so compose-only deploys still get one.
     # Probes the configured WEBHOOK_PORT (not a hardcoded 9191) so a custom port

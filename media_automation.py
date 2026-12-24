@@ -12,6 +12,7 @@ Media Automation for Unraid
 from webui import overlay as _config_overlay
 _config_overlay.apply()
 
+import contextlib
 import requests
 import json
 import re
@@ -19,9 +20,11 @@ import time
 import os
 import logging
 import sqlite3
+import threading
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
+import db
 from security_utils import (clamp_retry_after, jellyfin_auth_headers, redact, redact_exception,
                             same_host_redirect,
                             tighten_file_mode)
@@ -84,7 +87,7 @@ if not 0 < WATCH_THRESHOLD <= 1:
     WATCH_THRESHOLD = 0.75
 
 # How far back to look for newly added series (in hours)
-NEW_SERIES_LOOKBACK_HOURS = get_int_env("NEW_SERIES_LOOKBACK_HOURS", 24)
+NEW_SERIES_LOOKBACK_HOURS = get_int_env("NEW_SERIES_LOOKBACK_HOURS", 48)
 
 # A processed_series row stuck in 'in_progress' beyond this many minutes is
 # considered abandoned (the owning subprocess crashed or was killed mid-setup)
@@ -160,6 +163,54 @@ def _session_equivalent(method, session):
     return getattr(session, verb)
 
 
+class BudgetExceeded(requests.exceptions.Timeout):
+    """The time a call_policy() block was given is used up; no further call is made."""
+
+
+# The limits of the call_policy() block this thread is in, if any.
+_policy = threading.local()
+
+
+@contextlib.contextmanager
+def call_policy(seconds, timeout=10, retries=1):
+    """Keep every service call inside the block to `seconds` in total.
+
+    Each call gets `retries` tries of at most `timeout` seconds and never waits
+    between them; once the time is up the next call raises BudgetExceeded. For
+    steps that share a thread, so one slow service can't hold up the others.
+    Only the calling thread is affected. A block inside a block can make the
+    deadline earlier, never later. Without a block: 30 s per call, 3 tries.
+    """
+    outer = getattr(_policy, "limits", None)
+    deadline = time.monotonic() + seconds
+    if outer is not None:
+        deadline = min(deadline, outer[0])
+    _policy.limits = (deadline, timeout, max(1, retries))
+    try:
+        yield
+    finally:
+        _policy.limits = outer
+
+
+def _call_limits(tries=3):
+    """(tries, patient) for one service call: the block's own number of tries and
+    no waiting inside call_policy(), else `tries` with a pause before each retry."""
+    limits = getattr(_policy, "limits", None)
+    return (tries, True) if limits is None else (limits[2], False)
+
+
+def _call_timeout():
+    """Timeout for the next HTTP request; raises BudgetExceeded when the time is up."""
+    limits = getattr(_policy, "limits", None)
+    if limits is None:
+        return 30
+    deadline, timeout, _ = limits
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise BudgetExceeded("the time limit of this step is used up")
+    return min(timeout, left)
+
+
 def _api_request_with_retry(method, url, headers, max_retries=3, session=None, **kwargs):
     """Make API request with retry logic for transient failures.
 
@@ -175,12 +226,16 @@ def _api_request_with_retry(method, url, headers, max_retries=3, session=None, *
     the same host (incl. an http->https upgrade) is followed once; anything else
     is refused (S8). Every logged URL and every re-raised exception is redacted
     (URL userinfo + query-string keys) so credentials never reach logs (S11).
+
+    Inside call_policy() the block's limits replace the 30 s timeout and
+    `max_retries`, and there is no waiting between tries.
     """
     http_call = _session_equivalent(method, session)
     safe_url = redact(url)
+    max_retries, patient = _call_limits(max_retries)
     for attempt in range(max_retries):
         try:
-            resp = http_call(url, headers=headers, timeout=30, allow_redirects=False, **kwargs)
+            resp = http_call(url, headers=headers, timeout=_call_timeout(), allow_redirects=False, **kwargs)
 
             if 300 <= resp.status_code < 400 and resp.headers.get("Location"):
                 target = same_host_redirect(url, resp.headers["Location"])
@@ -189,13 +244,16 @@ def _api_request_with_retry(method, url, headers, max_retries=3, session=None, *
                         f"refused cross-host redirect ({resp.status_code}) from {safe_url} "
                         f"to {redact(resp.headers['Location'])[:200]} — set the service URL "
                         f"to its final address")
-                resp = http_call(target, headers=headers, timeout=30, allow_redirects=False, **kwargs)
+                resp = http_call(target, headers=headers, timeout=_call_timeout(), allow_redirects=False, **kwargs)
                 if 300 <= resp.status_code < 400:
                     raise requests.exceptions.RequestException(
                         f"too many redirects from {safe_url}")
 
             # Handle rate limiting
             if resp.status_code == 429:
+                if not patient:
+                    log.warning(f"Rate limited by {safe_url}")
+                    continue
                 retry_after = _parse_retry_after(resp.headers, 60)
                 log.warning(f"Rate limited, waiting {retry_after}s before retry")
                 time.sleep(retry_after)
@@ -204,9 +262,10 @@ def _api_request_with_retry(method, url, headers, max_retries=3, session=None, *
             # Handle server errors with retry
             if resp.status_code >= 500:
                 if attempt < max_retries - 1:
-                    wait_time = 2 ** attempt
+                    wait_time = 2 ** attempt if patient else 0
                     log.warning(f"Server error {resp.status_code}, retrying in {wait_time}s")
-                    time.sleep(wait_time)
+                    if patient:
+                        time.sleep(wait_time)
                     continue
 
             resp.raise_for_status()
@@ -217,6 +276,8 @@ def _api_request_with_retry(method, url, headers, max_retries=3, session=None, *
                 log.error(f"Invalid JSON response from {safe_url}: {redact(resp.text[:200])}")
                 return None
 
+        except BudgetExceeded:
+            raise
         except requests.exceptions.Timeout as e:
             if attempt < max_retries - 1:
                 log.warning(f"Request timeout, retrying ({attempt + 1}/{max_retries})")
@@ -225,9 +286,10 @@ def _api_request_with_retry(method, url, headers, max_retries=3, session=None, *
             raise redact_exception(e)
         except requests.exceptions.ConnectionError as e:
             if attempt < max_retries - 1:
-                wait_time = 2 ** attempt
+                wait_time = 2 ** attempt if patient else 0
                 log.warning(f"Connection error, retrying in {wait_time}s ({attempt + 1}/{max_retries})")
-                time.sleep(wait_time)
+                if patient:
+                    time.sleep(wait_time)
                 continue
             log.error(f"Connection failed after {max_retries} attempts: {safe_url}")
             raise redact_exception(e)
@@ -269,34 +331,116 @@ def radarr_put(endpoint, data, session=None):
     return _api_request_with_retry(requests.put, f"{RADARR_URL}/api/v3{endpoint}", RADARR_HEADERS, session=session, json=data)
 
 
-def sonarr_delete(endpoint):
-    """DELETE request to Sonarr API. No-op (logged) in DRY_RUN (S38)."""
-    url = f"{SONARR_URL}/api/v3{endpoint}"
+def _send_change(verb, service, base, endpoint, headers, params=None, session=None):
+    """Send a DELETE, or a POST without a body.
+
+    Returns the response, {} if the service does not know the item (404), or None
+    in DRY_RUN, where nothing is sent (S38). A lost connection, a timeout and a
+    5xx are tried again; every other refusal is final.
+    """
     if DRY_RUN:
-        log.info(f"  [DRY RUN] Would DELETE {redact(endpoint)} on Sonarr")
+        log.info(f"  [DRY RUN] Would {verb} {redact(endpoint)} on {service}")
         return None
-    for attempt in range(3):
+    url = f"{base}{endpoint}"
+    send = getattr(requests if session is None else session, verb.lower())
+    extra = {"params": params} if params else {}
+    tries, patient = _call_limits()
+    for attempt in range(tries):
+        final = False
         try:
-            # No redirects: a 3xx would replay the DELETE + X-Api-Key elsewhere.
-            resp = requests.delete(url, headers=SONARR_HEADERS, timeout=30, allow_redirects=False)
+            # No redirects: a 3xx would replay the call and our key elsewhere.
+            resp = send(url, headers=headers, timeout=_call_timeout(), allow_redirects=False, **extra)
+            final = 300 <= resp.status_code < 500
+            if resp.status_code == 404:
+                log.log(logging.DEBUG if verb == "DELETE" else logging.WARNING,
+                        f"{service} does not know {redact(endpoint)} (404)")
+                return {}
             if 300 <= resp.status_code < 400:
                 raise requests.exceptions.RequestException(
-                    f"refused redirect ({resp.status_code}) for DELETE {redact(url)}")
+                    f"refused redirect ({resp.status_code}) for {verb} {redact(url)}")
             resp.raise_for_status()
             return resp
+        except BudgetExceeded:
+            raise
         except requests.exceptions.RequestException as e:
-            if attempt < 2:
-                time.sleep(2 ** attempt)
+            if not final and attempt < tries - 1:
+                if patient:
+                    time.sleep(2 ** attempt)
                 continue
             redact_exception(e)
-            log.error(f"DELETE request failed: {redact(url)} - {e}")
+            log.error(f"{verb} request failed: {redact(url)} - {e}")
             raise
     return None
+
+
+def sonarr_delete(endpoint, session=None):
+    """DELETE request to Sonarr API. {} if it was already gone; no-op (logged) in DRY_RUN."""
+    return _send_change("DELETE", "Sonarr", f"{SONARR_URL}/api/v3", endpoint, SONARR_HEADERS, session=session)
+
+
+def radarr_delete(endpoint, session=None):
+    """DELETE request to Radarr API. {} if it was already gone; no-op (logged) in DRY_RUN."""
+    return _send_change("DELETE", "Radarr", f"{RADARR_URL}/api/v3", endpoint, RADARR_HEADERS, session=session)
+
+
+def arr_queue(app, session=None):
+    """Every download in the queue of 'sonarr' or 'radarr', as one list.
+
+    None if any page could not be read: half a queue must never look like the
+    whole one.
+    """
+    get, kind = {"sonarr": (sonarr_get, "Series"), "radarr": (radarr_get, "Movie")}[app]
+    size = 200
+    items, page = [], 1
+    while True:
+        try:
+            data = get(f"/queue?page={page}&pageSize={size}&includeUnknown{kind}Items=false", session=session)
+            records = data.get("records") if isinstance(data, dict) else None
+            if not isinstance(records, list):
+                raise ValueError("no usable answer")
+            total = data.get("totalRecords")
+            items.extend(records)
+            if len(records) < size if total is None else page * size >= total:
+                return items
+            if not records:
+                raise ValueError(f"an empty page, but {total} items announced")
+        except Exception as e:
+            log.warning(f"Could not read page {page} of the {app.capitalize()} queue: {redact(e)}")
+            return None
+        page += 1
 
 
 def jellyfin_get(endpoint, params=None, session=None):
     """GET request to Jellyfin API."""
     return _api_request_with_retry(requests.get, f"{JELLYFIN_URL}{endpoint}", JELLYFIN_HEADERS, session=session, params=params)
+
+
+def _jellyfin_change(verb, endpoint, params, session):
+    """_send_change() for Jellyfin, answered with the JSON it sent back: {} when
+    there is none (or 404), None in DRY_RUN or when the answer is unreadable."""
+    resp = _send_change(verb, "Jellyfin", JELLYFIN_URL, endpoint, JELLYFIN_HEADERS, params=params, session=session)
+    if resp is None or isinstance(resp, dict):
+        return resp
+    if resp.status_code == 204:
+        return {}
+    try:
+        return resp.json()
+    except ValueError:
+        if not resp.text:
+            return {}
+        log.error(f"Invalid JSON response from Jellyfin for {verb} {redact(endpoint)}: {redact(resp.text[:200])}")
+        return None
+
+
+def jellyfin_delete(endpoint, params=None, session=None):
+    """DELETE request to Jellyfin API. {} if it was already gone; no-op (logged) in DRY_RUN."""
+    return _jellyfin_change("DELETE", endpoint, params, session)
+
+
+def jellyfin_post(endpoint, params=None, session=None):
+    """POST request without a body to Jellyfin API. {} if Jellyfin does not know
+    the item; no-op (logged) in DRY_RUN."""
+    return _jellyfin_change("POST", endpoint, params, session)
 
 
 def seerr_get(endpoint, params=None):
@@ -313,6 +457,7 @@ def sabnzbd_api(mode, params=None, session=None):
     When `session` is supplied (the in-process playback loop's thread-confined
     requests.Session) the GET reuses that session's keep-alive connection; else
     it falls back to the module-level requests.get (subprocess back-compat).
+    Any failure gives None, except a used-up time limit (BudgetExceeded).
     """
     if not SABNZBD_API_KEY:
         log.warning("SABNZBD_API_KEY not set, skipping SABnzbd call")
@@ -325,9 +470,11 @@ def sabnzbd_api(mode, params=None, session=None):
 
     getter = session.get if session is not None else requests.get
     try:
-        resp = getter(url, params=req_params, timeout=30)
+        resp = getter(url, params=req_params, timeout=_call_timeout())
         resp.raise_for_status()
         return resp.json()
+    except BudgetExceeded:
+        raise
     except Exception as e:
         # The exception string can embed the full request URL, which includes
         # ?apikey=<SABNZBD_API_KEY> as a query param. Logging it verbatim leaks
@@ -345,12 +492,57 @@ def sabnzbd_get_queue(session=None):
     return []
 
 
+def _sab_position(answer):
+    """The queue position in SABnzbd's answer to a priority or switch call, or
+    None. For a job it does not know SABnzbd answers with position -1."""
+    if isinstance(answer, dict) and isinstance(answer.get("result"), dict):
+        answer = answer["result"]  # mode=switch wraps it
+    position = answer.get("position") if isinstance(answer, dict) else None
+    if isinstance(position, int) and not isinstance(position, bool) and position >= 0:
+        return position
+    return None
+
+
 def sabnzbd_set_priority(nzo_id, priority, session=None):
-    """Set priority for a SABnzbd queue item.
+    """Set priority for a SABnzbd queue item. True only if SABnzbd confirms it.
     Priority codes: -1=low, 0=normal, 1=high, 2=force
     """
     result = sabnzbd_api("queue", {"name": "priority", "value": nzo_id, "value2": str(priority)}, session=session)
-    return result is not None
+    return _sab_position(result) is not None
+
+
+# SABnzbd's priority names, as the queue lists them, in its own numbers.
+_SAB_RANKS = {"low": -1, "normal": 0, "high": 1, "force": 2, "repair": 3}
+
+
+def sabnzbd_raise_priority(slot, level, session=None):
+    """Raise a queue slot to `level` (1=high, 2=force), never lower it.
+
+    True if raised, False if SABnzbd did not confirm it, None if there was
+    nothing to do: already that high, DRY_RUN, or paused, because any change of
+    priority makes SABnzbd resume a paused job.
+    """
+    if str(slot.get("status", "")).lower() == "paused":
+        return None
+    if _SAB_RANKS.get(str(slot.get("priority", "")).strip().lower(), 0) >= level:
+        return None
+    nzo_id = slot.get("nzo_id")
+    if not nzo_id:
+        return False
+    if DRY_RUN:
+        log.info(f"  [DRY RUN] Would raise SABnzbd job {nzo_id} to priority {level}")
+        return None
+    return sabnzbd_set_priority(nzo_id, level, session=session)
+
+
+def sabnzbd_switch(nzo_id, index, session=None):
+    """Move a job to place `index` in the SABnzbd queue (0 = first). True only if
+    SABnzbd confirms it; False in DRY_RUN, where nothing is moved."""
+    if DRY_RUN:
+        log.info(f"  [DRY RUN] Would move SABnzbd job {nzo_id} to place {index}")
+        return False
+    answer = sabnzbd_api("switch", {"value": nzo_id, "value2": str(index)}, session=session)
+    return _sab_position(answer) is not None
 
 
 # ============================================================
@@ -535,6 +727,12 @@ def init_db():
                 )
             """)
             conn.commit()
+            try:
+                db.ensure_schema(conn)
+            except sqlite3.OperationalError as e:
+                # Every caller asks check_db_writable() next, which says what to do.
+                if "readonly" not in str(e).lower():
+                    raise
             return conn
         except sqlite3.OperationalError as e:
             if "locked" in str(e) and attempt < max_retries - 1:
@@ -574,7 +772,7 @@ def check_db_writable(conn):
             "Monitoring/unlock/boost state cannot be persisted; skipping run.\n"
             "Fix on the Unraid host:\n"
             "  chown 99:users /mnt/user/appdata/media-automation/data/media_automation.db\n"
-            "  chmod 664 /mnt/user/appdata/media-automation/data/media_automation.db"
+            "  chmod 660 /mnt/user/appdata/media-automation/data/media_automation.db"
         )
         return False
 
@@ -933,7 +1131,7 @@ def process_new_series(conn, series):
     v1.2.3 tried to DELETE the running search command and discovered Sonarr
     returns 409 Conflict for any command in `started` status (transitions
     queued→started in <1 s). v1.2.4 removed the cancel attempt and moved the
-    fix to the Jellyseerr config layer instead. See README "Required external
+    fix to the Jellyseerr config layer instead. See SYSTEM_DOCUMENTATION "Required external
     configuration" for the setting.
     """
     series_id = series["id"]
@@ -2035,7 +2233,8 @@ def boost_season_priority(conn, series_id, season_number, title, force_e02=False
 
         # If we found and boosted items, we're done
         if boosted > 0 or DRY_RUN:
-            mark_season_boosted(conn, series_id, season_number)
+            if not DRY_RUN:  # a note from a dry run would make the later real run skip the boost
+                mark_season_boosted(conn, series_id, season_number)
             log.info(f"  Priority boost complete for {title} S{season_number:02d}: {boosted} items updated")
             return
 
@@ -2445,6 +2644,10 @@ def cleanup_stale_db_entries(conn):
         if not stale_ids:
             return
 
+        if DRY_RUN:
+            log.info(f"  [DRY RUN] Would remove {len(stale_ids)} stale entries from the database")
+            return
+
         for sid, title in stale_ids:
             log.info(f"  Cleaning up stale DB entry: '{title}' (ID: {sid})")
 
@@ -2550,12 +2753,16 @@ def run_reprocess(series_id):
         title = series.get("title", str(series_id))
         log.info(f"Reprocessing: {title} (ID: {series_id})")
 
-        # Clear from DB
-        with conn:
-            c = conn.cursor()
-            c.execute("DELETE FROM processed_series WHERE sonarr_id = ?", (series_id,))
-            c.execute("DELETE FROM unlocked_seasons WHERE sonarr_id = ?", (series_id,))
-        log.info(f"  Cleared DB entries for {title}")
+        # Clear from DB. Not in a dry run: the next real poll would take the seasons
+        # for locked, switch every episode on again and search for them.
+        if DRY_RUN:
+            log.info(f"  [DRY RUN] Would clear the DB entries for {title}")
+        else:
+            with conn:
+                c = conn.cursor()
+                c.execute("DELETE FROM processed_series WHERE sonarr_id = ?", (series_id,))
+                c.execute("DELETE FROM unlocked_seasons WHERE sonarr_id = ?", (series_id,))
+            log.info(f"  Cleared DB entries for {title}")
 
         # Reprocess
         process_new_series(conn, series)
@@ -2577,6 +2784,8 @@ def print_usage():
     print("  reprocess <id>      Clear DB and reprocess a series by Sonarr ID")
     print("  playback            Check active playback and boost priorities")
     print("  list                List all processed series in the DB")
+    print()
+    print("Add --dry-run to log what a run would do without changing Sonarr, Radarr, Jellyfin or SABnzbd")
 
 
 def run_list():
@@ -2607,6 +2816,9 @@ if __name__ == "__main__":
     # Created files (DB, WAL) must not be world-readable, also when this script is
     # run directly via `docker exec` rather than under the scheduler (S25).
     os.umask(0o007)
+
+    # --dry-run already did its work in overlay.apply(); it is not a command.
+    sys.argv = [arg for arg in sys.argv if arg != "--dry-run"]
 
     if len(sys.argv) > 1:
         if sys.argv[1] == "catchup":

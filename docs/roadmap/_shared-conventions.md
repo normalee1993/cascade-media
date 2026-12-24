@@ -1,22 +1,30 @@
 # Shared conventions (cascade-media)
 
-> Inlined into every phase handoff file. Read this first if you're a fresh session.
+> Applies to every handoff file in this folder. Read this first if you're a fresh session.
 
-- **Codebase:** flat Python files at repo root — `scheduler.py` (entrypoint/orchestration), `media_automation.py` (TV cascade lifecycle), `trakt_discovery.py` (discovery), `favorites.py`, `taste_profile.py`, `security_utils.py` — plus the `webui/` package (settings web GUI, v1.13.0). Stdlib + `requests` + `tzdata` only. SQLite (WAL mode) lives at the host `DATA_DIR` volume, not in the container.
-- **Tests:** stdlib `unittest` under `tests/`. **There is no python in the Claude sandbox** — run the suite via the project image:
+- **Codebase:** flat Python files at the repo root — `scheduler.py` (entrypoint, orchestration), `media_automation.py` (TV cascade, HTTP helpers), `trakt_discovery.py` (discovery), `favorites.py`, `taste_profile.py`, `security_utils.py`, and the shared modules `settings.py`, `db.py`, `alerts.py`, `ops.py`, `version.py` — plus the `webui/` package (settings web GUI). Stdlib + `requests` + `tzdata` only. SQLite (WAL mode) lives at the host `DATA_DIR` volume, not in the container. A new `*.py` file in the root is copied into the image by itself.
+- **Who imports whom:** `media_automation.py` never imports `scheduler`, `favorites` or `trakt_discovery`; nothing in the scheduler process (`scheduler.py`, `favorites.py`, `alerts.py`, `webui/`) imports `trakt_discovery`, which freezes settings at import. `tests/test_imports.py` checks this.
+- **Settings:** name, type, default and limits live in `webui/schema.py`. New code reads them live with `settings.value("KEY")` inside the function that needs them, never into a module constant, so a value saved in the GUI works without a restart.
+- **Database:** new tables only in `db.py` (`SCHEMA`), one owner module per table; the others read it with plain SQL. Only `CREATE … IF NOT EXISTS`, a new table instead of a new column, never `PRAGMA user_version`: an older image must still be able to open the database. Small remembered facts go into `app_state`, background runs into `job_runs`.
+- **Alerts** that can repeat go through `alerts.notify()` / `alerts.resolve()`, which remember across restarts.
+- **Dry run:** everything that writes to another service respects `DRY_RUN`, logs what it would do, and writes no state that changes a later real run. A failed read changes nothing: unknown is not empty.
+- **Tests:** stdlib `unittest` under `tests/`, fake `requests`, a temporary SQLite file, no network. **There is no python in the Claude sandbox** — run the suite via the project image:
   ```
-  docker run --rm -e PYTHONDONTWRITEBYTECODE=1 \
+  docker run --rm --network none -e PYTHONDONTWRITEBYTECODE=1 \
     -v <worktree>:/code:ro -w /code \
     --entrypoint python ghcr.io/normalee1993/cascade-media:latest \
     -m unittest discover -s tests
   ```
-  To dry-run modified code without rebuilding, mount the changed file over the image:
-  `-v <worktree>/media_automation.py:/app/media_automation.py:ro`.
-- **Manual live checks:** always set `DRY_RUN=true`, e.g.
-  `docker exec -e DRY_RUN=true cascade-media python -u /app/<script>.py <cmd>`.
-- **Releases:** after a PR merges to `main`, push **one** SemVer tag `vX.Y.Z`. CI (`.github/workflows/docker-build.yml`) auto-builds the GHCR image + a GitHub Release on `v*` push. PATCH = fix, MINOR = backward-compat feature, MAJOR = breaking. **Push tags one at a time** — pushing >3 tags at once doesn't trigger CI.
-- **CI gotcha:** PRs run the `test` job only; the Docker `build-and-push` runs **only on merge to main**. For any Dockerfile/build change, run a local `docker build` before merge, and after merging confirm `build-and-push` went green (`gh run list`) before claiming anything is deployed — a healthy container ≠ new code.
+  `<worktree>` must be the path Docker sees (`/mnt/user/...`): with a wrong path it mounts an empty folder and reports "Ran 0 tests … OK". Always read the "Ran N tests" line. One process per test file, side by side, is fine and faster. If a release adds a Python dependency, use a locally built image.
+- **Manual live checks:** always a dry run, always with both switches:
+  `docker exec -e DRY_RUN=true cascade-media python -u /app/trakt_discovery.py discover --dry-run`.
+  The variable alone loses against a `DRY_RUN` value saved in the GUI; the flag alone is ignored by images older than v1.13.2, which would then **run for real**. `reprocess`, `auth`, `reauth` and `reset` change data even then.
+- **Releases:** one pull request per release. After it is merged to `main` and that build is green, push **one** annotated SemVer tag `vX.Y.Z`. CI (`.github/workflows/docker-build.yml`) builds the GHCR image and a GitHub Release on every `v*` push. PATCH = fix, MINOR = backward-compatible feature or new setting, MAJOR = breaking. **Push tags one at a time** — pushing more than 3 tags at once doesn't trigger CI. Both the `main` build and the tag build move `:latest`, so never merge the next pull request before the tag build is done.
+- **CI gotcha:** pull requests run the tests only; the image is built **after the merge to main**. Build it locally before the merge and import every module in it. Nothing on GitHub stops a merge with red checks. After merging, confirm `build-and-push` went green before claiming anything is deployed — a healthy container ≠ new code.
+- **No `gh` here:** pull requests, merges and build results go through GitHub's REST API with `curl`. Never print the token.
 - **Path/Docker gotcha:** `/home/claude` maps to `/mnt/user` inside the Claude env, but the Docker daemon runs outside that namespace. Never run `docker compose` from `/home/claude` paths.
-- **Container name** is `cascade-media`. **Production deploys** (container recreate, edits to the production `.env`, flipping `TRAKT_LISTS`) are done by the user, not the agent.
-- **Git:** the user is learning git/gh — briefly explain commands as you run them. Commit messages end with `Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>`.
-- **`.env.example` ⇄ web GUI (CRITICAL, never skip):** any change to `.env.example` — a variable added, removed or renamed, or a changed default / allowed values / meaning — must update `webui/schema.py` **in the same PR** (the field's type, default, help text, choices and `restart` flag; `restart=True` if the long-running scheduler process reads it), plus the README variable table, `SYSTEM_DOCUMENTATION.md` and `templates/cascade-media.xml`. `tests/test_webui.py::SchemaSyncTest` fails CI if the names drift in either direction; defaults and help text are not machine-checked. Every phase spec's "New env" section must list the GUI field alongside the variable.
+- **Who does what:** for the releases of the approved build plan, the integrating agent merges, tags, updates the server and changes the settings the plan names. Everything outside that plan still needs the user's word. The production `.env` stays the user's.
+- **Git:** the user is learning git — briefly explain what a step was for. Commit messages end with the attribution line given to the session; no model name is written down here.
+- **Nothing private in tracked files,** commits or pull requests: no real titles from the library, user names, IDs, addresses, room names or counts of this server. Use invented titles ("Example Show").
+- **Every release updates all documents:** README, SYSTEM_DOCUMENTATION, CHANGELOG (section, date, test count, footer link), `.env.example` with `webui/schema.py`, the Unraid template, and in this folder the status table and the handoff file. `tests/test_docs_sync.py` checks names, defaults, tables and changelog links; help texts are read by hand. Update documents that describe the changed behaviour, not only the ones the test names.
+- **`.env.example` ⇄ web GUI (CRITICAL, never skip):** any change to `.env.example` — a variable added, removed or renamed, or a changed default / allowed values / meaning — must update `webui/schema.py` **in the same PR** (the field's type, default, help text, choices and `restart` flag; `restart=True` only if the long-running scheduler process reads it into a constant at start), plus the README variable table, `SYSTEM_DOCUMENTATION.md` and `templates/cascade-media.xml`. `tests/test_webui.py::SchemaSyncTest` and `tests/test_docs_sync.py` fail CI if names or defaults drift. Every spec's "New env" section must list the GUI field alongside the variable.

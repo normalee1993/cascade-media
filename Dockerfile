@@ -14,14 +14,10 @@ ENV PYTHONUNBUFFERED=1
 COPY requirements.txt /app/
 RUN pip install --no-cache-dir --require-hashes -r /app/requirements.txt
 
-COPY security_utils.py /app/
-COPY media_automation.py /app/
-COPY scheduler.py /app/
-COPY trakt_discovery.py /app/
-COPY taste_profile.py /app/
+# Every module at the repo root, so a new one can never be forgotten here.
+COPY *.py /app/
 # Web GUI package (settings overlay + server + static page assets)
 COPY webui/ /app/webui/
-COPY favorites.py /app/
 
 # Byte-compile at build time so the read-only /app never needs __pycache__
 # writes at runtime.
