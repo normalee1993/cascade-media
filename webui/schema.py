@@ -327,6 +327,12 @@ SECTIONS = [
         ],
     },
     {
+        "id": "estimator", "nav": "stays", "title": "Storage estimator",
+        "intro": "What a number of new films and shows a week means for your disks. It informs you and never "
+                 "stops a download.",
+        "panels": ["estimator"], "panels_after": [], "fields": [],
+    },
+    {
         "id": "connections", "nav": "system", "title": "Connections",
         "intro": "The services Cascade talks to. Use the container name when a service "
                  "shares this container's Docker network, otherwise the server's IP and port.",

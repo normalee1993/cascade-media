@@ -130,6 +130,16 @@ class Element_ extends Node_ {
     if (!/^[A-Za-z_][\w:.-]*$/.test(name)) throw new Error(`"${name}" is no attribute name`);
     this._attributes.set(name.toLowerCase(), String(value));
     if (name === "value" && this._value === undefined) this._value = String(value);
+    if (["type", "min", "max", "step"].includes(name)) this._onScale();
+  }
+  /** A slider has no value outside its ends or between two steps: the browser corrects it at once. */
+  _onScale() {
+    if (this.localName !== "input" || this.type !== "range") return;
+    const said = (name, other) => (this.getAttribute(name) === null ? other : Number(this.getAttribute(name)));
+    const min = said("min", 0), max = Math.max(min, said("max", 100)), step = said("step", 1);
+    const value = this._value === undefined || this._value === "" || Number.isNaN(Number(this._value)) ? (min + max) / 2 : Number(this._value);
+    const steps = Math.min(Math.round((Math.min(max, Math.max(min, value)) - min) / step), Math.floor((max - min) / step));
+    this._value = String(min + steps * step);
   }
   getAttribute(name) { return this._attributes.has(name.toLowerCase()) ? this._attributes.get(name.toLowerCase()) : null; }
   hasAttribute(name) { return this._attributes.has(name.toLowerCase()); }
@@ -184,7 +194,7 @@ class Element_ extends Node_ {
   }
   set value(text) {
     text = text == null ? "" : String(text);
-    if (this.localName !== "select") { if (this.localName === "option") this.setAttribute("value", text); this._value = text; return; }
+    if (this.localName !== "select") { if (this.localName === "option") this.setAttribute("value", text); this._value = text; this._onScale(); return; }
     const hit = this.options.find((o) => o.value === text);
     for (const option of this.options) option._selected = option === hit;
     this._nothing = !hit;
@@ -236,8 +246,8 @@ class Element_ extends Node_ {
     this.closest("dialog").close(this.value);
   }
   scrollIntoView() {}
-  getBoundingClientRect() { return { left: 0, top: 0, right: 640, bottom: 40, width: 640, height: 40, x: 0, y: 0 }; }
-  get clientWidth() { return 640; }
+  getBoundingClientRect() { const width = this.clientWidth; return { left: 0, top: 0, right: width, bottom: 40, width, height: 40, x: 0, y: 0 }; }
+  get clientWidth() { return this.isConnected && isShown(this) ? this._browser().width : 0; }   // everything is as wide as the page
   get offsetWidth() { return 640; }
   get offsetHeight() { return 40; }
 
@@ -388,6 +398,8 @@ class Browser {
     this.now = Date.now();
     this.timers = [];
     this.count = 0;
+    this.width = 640;     // a test may change it; settle() tells whoever watches
+    this.watched = [];    // {el, fn, width} of every ResizeObserver
     this.document = new Document_(this);
     parse(this.document, html);
     this.window = this._window();
@@ -407,6 +419,8 @@ class Browser {
     const store = () => { const kept = new Map(); return { getItem: (k) => kept.has(k) ? kept.get(k) : null, setItem: (k, v) => kept.set(k, String(v)), removeItem: (k) => kept.delete(k), clear: () => kept.clear() }; };
     const never = (what) => () => { throw new Error(`${what} is a window the browser can suppress; use <dialog>`); };
     class Watcher { observe() {} unobserve() {} disconnect() {} }
+    const { watched } = this;
+    class Sizes extends Watcher { constructor(fn) { super(); this.fn = fn; } observe(el) { watched.push({ el, fn: this.fn, width: 0 }); } }
     const box = {
       document: this.document, console: { log() {}, info() {}, debug() {}, warn() {}, error() {} },
       setTimeout: (fn, ms, ...a) => later(a.length ? () => fn(...a) : fn, ms), clearTimeout: stop,
@@ -422,7 +436,7 @@ class Browser {
       history: { pushState() {}, replaceState() {}, state: null },
       location: { href: "http://cascade.test/", origin: "http://cascade.test", pathname: "/", search: "", hash: "", reload() {} },
       navigator: { language: "en-US", languages: ["en-US"], userAgent: "stub" },
-      localStorage: store(), sessionStorage: store(), ResizeObserver: Watcher, IntersectionObserver: Watcher, MutationObserver: Watcher,
+      localStorage: store(), sessionStorage: store(), ResizeObserver: Sizes, IntersectionObserver: Watcher, MutationObserver: Watcher,
       Event: Event_, CustomEvent: Event_, MouseEvent: Event_, KeyboardEvent: Event_, Node: Node_, Element: Element_, HTMLElement: Element_,
       AbortController, AbortSignal, URL, URLSearchParams, TextEncoder, TextDecoder, structuredClone,
       CSS: { escape: (text) => String(text).replace(/[^\w-]/g, "\\$&") },
@@ -480,6 +494,12 @@ class Browser {
   async settle() {
     for (let i = 0; i < 12; i++) await new Promise((done) => setImmediate(done));
     if (this.endless) throw new Error(this.endless);
+    for (const one of this.watched) {
+      const width = one.el.clientWidth;
+      if (width === one.width) continue;
+      one.width = width;
+      try { one.fn([{ target: one.el, contentRect: { width } }]); } catch (error) { this.thrown(error); }
+    }
   }
   /** Let `ms` pass. */
   async tick(ms) {

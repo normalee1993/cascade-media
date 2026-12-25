@@ -228,6 +228,16 @@ class RulesTests(MaintainerrCase):
         self.assertFalse(found["notice_days"])
         self.assertEqual((found["group_id"], set(found["tags"])), (3, {"leave-early"}))
 
+    def test_shows_that_must_have_ended(self):
+        ended = [2, 7]
+        for values, want in (((), set()), (("1",), {True}), (("1", "0"), {True, False}), (("true",), {True})):
+            with self.subTest(values):
+                importlib.reload(maintainerr)
+                self.server.groups = [group(4, "show", [rule(ended, 2, value, 3) for value in values])]
+                self.assertEqual(maintainerr.rules()["show"]["ended"], want)
+        self.server.groups = [group(4, "show", [rule(ended, 3, "1", 3)])]
+        self.assertEqual(maintainerr.rules()["show"]["ended"], {False}, "it is not: has ended")
+
     def test_a_name_in_a_rule_is_not_a_tag(self):
         self.server.groups = [group(3, "movie", film_rules() + [rule(HEARTED_BY, CONTAINS, "someone", 5)])]
         self.assertNotIn("someone", maintainerr.rules()["movie"]["tags"])

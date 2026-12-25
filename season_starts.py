@@ -866,8 +866,9 @@ def _span(first, last):
     return f"episode {first}" if first == last else f"episodes {first} {'and' if last == first + 1 else 'to'} {last}"
 
 
-def describe(how, seasons=3, episodes=8):
-    """The sentence that shows what a Choice means for an example show. Pure."""
+def describe(how, seasons=3, episodes=8, episode_gb=None):
+    """The sentence that shows what a Choice means for an example show. Pure.
+    `episode_gb`: the size of an episode, if it is known."""
     whole = how.first <= 0 or how.first >= episodes
     first = episodes if whole else how.first
     last = how.last and first < episodes
@@ -878,6 +879,7 @@ def describe(how, seasons=3, episodes=8):
         parts.append("episode 1 of " + (f"season {seasons}" if others == 1 else
                                         f"seasons 2 {'and' if others == 2 else 'to'} {seasons}"))
     count = first + int(last) + others
+    size = f", about {max(1, round(count * episode_gb))} GB" if episode_gb else ""
     rest = ""
     if how.first <= 0:
         rest = " The rest of a season follows when somebody starts watching it." if count < seasons * episodes else ""
@@ -886,4 +888,4 @@ def describe(how, seasons=3, episodes=8):
     if how.first > 0 and not how.previews and seasons > 1:
         rest += " Later seasons follow when enough of the season before them is watched."
     return (f"A new show with {seasons} seasons of {episodes} episodes starts with {' and '.join(parts)}: "
-            f"{count} of {seasons * episodes} episodes.{rest}")
+            f"{count} of {seasons * episodes} episodes{size}.{rest}")

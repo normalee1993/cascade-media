@@ -187,6 +187,20 @@ After a tag changed, the container starts Maintainerr's rules at once, so that a
 
 **Switching it off again:** set `KEEP_MODE=off` and run `keep.py undo`, otherwise Maintainerr still removes the titles tagged `leave-early`.
 
+### How long the disks last
+
+*(v1.18.0+)* The page **Storage estimator** answers one question: with this many new films and shows a week, when are the disks full? Move the sliders for the weekly numbers, the first episodes of a show, how long unopened titles stay and the space you want to keep free. It uses the real sizes of your library, the keep times of Maintainerr and what came in during the last 90 days.
+
+It informs you and never stops a download. **Use these numbers** only fills in the settings for new shows, and you still have to save them. How long titles stay is changed in Maintainerr.
+
+**What it assumes:** one of ten new titles gets opened and then stays two months longer. An opened show stays for good while it is still running, and with hearts on, an opened film counts as one with a heart, so its better copy stays for good. The month it names is a good estimate and not a promise: if more gets opened or kept, the disks are full earlier, and the further away the month is, the more.
+
+It tells the container's own new titles apart by the request tag of `SEERR_USER_ID`. Without that number they are counted twice, and the page says so.
+
+```bash
+docker exec cascade-media python -u /app/estimator.py show --films 10 --shows 10 --first 2 --keep 180 --reserve 5
+```
+
 ## Trakt Content Discovery
 
 Automatically discovers trending, popular, and recommended content via the Trakt API and requests it through Seerr. TV shows request only Season 1 — the core automation's E01-preview logic handles progressive unlocking as people watch.
@@ -459,6 +473,7 @@ Then open `http://<server-ip>:9292` and log in with any username and that passwo
 | What stays and downloads | New shows and seasons | How a new show starts, when a season unlocks, the priority boost |
 | | Keeping titles | Hearts, stars and film profiles, and what they decided |
 | | Downloads | Repeated and refused downloads: what was removed and why, what waits. Stuck imports |
+| | Storage estimator | When the disks are full with this many new titles a week. Information only |
 | System | Connections | Addresses and keys of the other services |
 | | Trakt account | Is Trakt connected? Connect it here |
 | | Schedule and safety | The general dry run, how often Cascade looks, the webhook secret |

@@ -6,6 +6,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v1.18.0] - 2026-12-24
+
+A new page shows what your numbers mean for your disks: how many terabytes a month, and when they are full. It informs you and never stops a download.
+
+### Added
+- **The page Storage estimator:** sliders for films and shows a week, first episodes, how long unopened titles stay and the space to keep free, with the real sizes of your library. It names the month in which the disks reach your reserve and the longest keep time that leaves room for 24 months, and draws the free space for 36 months next to your settings now.
+- **Use these numbers** fills in the settings for new shows. Nothing changes before you save.
+- `python estimator.py show` says the same in words.
+
+### Changed
+- "New shows and seasons" says about how many GB a new show starts with, once the estimator has read your sizes.
+
+### Fixed
+- Stopping a job of the settings page also stops what that job had started.
+
+### Notes
+- It counts that one of ten new titles gets opened and then stays two months longer, that opened shows stay while they are still running, and with hearts on, that an opened film stays in the better copy. These are assumptions, and the page says so.
+- Radarr, Sonarr and Maintainerr are only read, and only when you open the page, press **Read again** or use the command.
+- SemVer: MINOR. No new settings, no new tables. 1880 unit tests.
+
 ## [v1.17.0] - 2026-12-24
 
 The same release is not downloaded twice any more, and downloads that Radarr or Sonarr refuses no longer stay in the queue for ever. Off until you switch it on.
@@ -611,6 +631,7 @@ Initial public release.
 - **Docker image** published to GHCR (`ghcr.io/normalee1993/cascade-media`).
 - **Unraid Community Applications template** in `templates/cascade-media.xml`.
 
+[v1.18.0]: https://github.com/normalee1993/cascade-media/releases/tag/v1.18.0
 [v1.17.0]: https://github.com/normalee1993/cascade-media/releases/tag/v1.17.0
 [v1.16.0]: https://github.com/normalee1993/cascade-media/releases/tag/v1.16.0
 [v1.15.0]: https://github.com/normalee1993/cascade-media/releases/tag/v1.15.0
