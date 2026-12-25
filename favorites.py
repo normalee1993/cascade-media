@@ -45,6 +45,7 @@ from datetime import datetime, timedelta, timezone
 import alerts
 import db
 import media_automation as ma
+import queue_guard
 from security_utils import redact, safe_log
 
 log = logging.getLogger("favorites")
@@ -621,6 +622,7 @@ def process_movie(conn, tmdb_id, info, refs, dry, session=None):
         raise RuntimeError(f"Radarr did not move '{label}' to '{FAVORITES_TO_PROFILE}'")
 
     searched_at = None
+    queue_guard.before_search(conn, ma, movie_id, wanted=True, session=session)
     try:
         if ma.radarr_post("/command", {"name": "MoviesSearch", "movieIds": [movie_id]},
                           session=session) is not None:
@@ -652,6 +654,7 @@ def retry_searches(conn, dry, session=None):
             continue
         _state["search_retry"][ext_id] = now
         try:
+            queue_guard.before_search(conn, ma, arr_id, session=session)
             if ma.radarr_post("/command", {"name": "MoviesSearch", "movieIds": [arr_id]},
                               session=session) is None:
                 continue

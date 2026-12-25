@@ -163,7 +163,14 @@ class JobTests(JobCase):
 
     def test_the_jobs_of_this_release(self):
         self.assertEqual({name: (seconds, limit) for name, seconds, limit, _ in housekeeping.STEPS},
-                         {"stars": (0, 60), "prune": (DAY, 30)})
+                         {"stars": (0, 60), "blocks": (DAY, 60), "prune": (DAY, 30)})
+
+    def test_blocks_are_taken_back_whatever_the_queue_guard_is_set_to(self):
+        with patch.object(housekeeping.queue_guard, "release_blocks") as job:
+            for runs, mode in enumerate(("off", "dry-run", "on"), 1):
+                self.later(days=2)
+                with self.subTest(mode), patch.dict(os.environ, {"QUEUE_GUARD": mode}):
+                    self.assertEqual((self.run_all()["blocks"], job.call_count), ("ok", runs))
 
     def test_the_stars_are_read_at_every_run(self):
         for mode in ("dry-run", "on"):

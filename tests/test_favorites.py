@@ -243,6 +243,25 @@ class MovieUpgrade(FavoritesTestCase):
         self.assertEqual(row[4], "pending")
         self.alerts.assert_not_called()
 
+    def test_blocked_releases_are_freed_before_the_search(self):
+        """An old post does not come back over RSS, so afterwards would be too late."""
+        self.stack.add_movie(101, "Black Bag", 1233575, AUTO)
+        self.stack.favs[USER] = [_jf_movie("Black Bag", 1233575)]
+        seen, post, answers = [], favorites.ma.radarr_post, [None, {"id": 1}]
+
+        def free(conn, api, arr_id, wanted=False, session=None):
+            seen.append(("free", arr_id, wanted))
+
+        def search(endpoint, *args, **kwargs):
+            if endpoint != "/command":
+                return post(endpoint, *args, **kwargs)
+            seen.append("search")
+            return answers.pop(0)
+        with patch.object(favorites.queue_guard, "before_search", free), \
+                patch.object(favorites.ma, "radarr_post", search):
+            self.run_pass()                              # its search fails, and is repeated at once
+        self.assertEqual(seen, [("free", 101, True), "search", ("free", 101, False), "search"])
+
     def test_tag_is_created_when_missing_and_reused_when_present(self):
         self.stack.add_movie(101, "A", 1, AUTO)
         self.stack.add_movie(102, "B", 2, AUTO)

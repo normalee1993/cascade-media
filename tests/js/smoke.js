@@ -181,7 +181,7 @@ const tests = {
     const link = b.button(new RegExp(title), main(b)) || b.all("tr, li, .row").filter((r) => b.text(r).includes(title)).flatMap((r) => r.querySelectorAll("button, a[href]"))[0];
     if (check("a part leads to its page", link)) {
       await b.press(link);
-      check("and that page opens", b.text(b.$("h1")) === "New shows and seasons", b.text(b.$("h1")));
+      check("and that page opens", b.text(b.$("h1")) === "Downloads", b.text(b.$("h1")));
     }
   },
 
@@ -299,6 +299,45 @@ const tests = {
     b = await open(server("empty"));
     await go(b, "favorites");
     check("never used: no talk about left-over tags", !seen(b).includes("keep.py undo"));
+  },
+
+  async "downloads: dry run, live and off"() {
+    let b = await open(server("demo"));
+    await go(b, "downloads");
+    let text = ownWords(b, config("demo"));
+    check("dry run: what it would have removed", text.includes("Would have removed") && text.includes(NAMES.WOULD_REMOVE), text);
+    check("dry run: what still has time", text.includes("Would remove") && /after today|after tomorrow|after \d/.test(text), text);
+    check("dry run: says that nothing happened", text.includes("nothing below has happened"));
+    check("dry run: no word that sounds like it was done", !/\b(Removed|Waits|saved)\b/.test(text), text);
+
+    const answer = server("live", { "POST /api/queue/resume": () => { answer.answers["/api/queue"] = copy(FIXTURES.resumed["/api/queue"]); return copy(FIXTURES.resumed["/api/queue/resume"]); } });
+    b = await open(answer);
+    await go(b, "downloads");
+    text = ownWords(b, config("live"));
+    check("live: what was removed", text.includes("Removed") && text.includes(NAMES.REPEATED), text);
+    check("live: only the newest removals", !text.includes(NAMES.OLD_REPEAT));
+    check("live: the space", text.includes("21 downloads removed in the last 90 days, which saved 84.0 GB of space."), text);
+    check("stopped: says so", text.includes("Stopped to be safe") && text.includes("5 downloads were removed within 24 hours"), text);
+    check("stopped: what waits is held back", text.includes(NAMES.REFUSED) && text.includes("held back"));
+    check("stopped: what it found since", text.includes(NAMES.SINCE_STOPPED) && !text.includes(NAMES.WOULD_REMOVE));
+    const button = () => b.button(/let it go on/i, main(b));
+    if (!check("there is a button", button())) return;
+    await b.press(button());
+    await b.tick(1000);
+    check("it is sent once", posts(b).length === 1 && posts(b)[0].path === "/api/queue/resume", JSON.stringify(posts(b)));
+    text = ownWords(b, config("live"));
+    check("afterwards it goes on", !button() && !text.includes("Stopped to be safe") && text.includes("goes on at the next check"), text);
+    check("and the waiting one has its time", /goes (today|tomorrow|\d)/.test(text), text);
+    check("no plan is left", !/\bWould\b/.test(text), text);
+    noNonsense(b, "after going on");
+
+    b = await open(server("off"));
+    await go(b, "downloads");
+    text = ownWords(b, config("off"));
+    check("off: says so", text.includes("This part is off") && !b.button(/let it go on/i, main(b)), text);
+    b = await open(server("empty"));
+    await go(b, "downloads");
+    check("never used: no list", !seen(b).includes("Last removals"));
   },
 
   async "a dry run that has not looked yet"() {
@@ -461,7 +500,7 @@ const tests = {
   },
 
   async "a panel that fails says so"() {
-    const names = { overview: "/api/overview", favorites: "/api/keep", trakt: "/api/trakt" };
+    const names = { overview: "/api/overview", favorites: "/api/keep", trakt: "/api/trakt", downloads: "/api/queue" };
     for (const [page, path] of Object.entries(names)) {
       for (const [how, failure, says] of [["error", [500, { error: "Something went wrong on the server." }], "Something went wrong on the server."],
         ["lost", DOWN, "didn't answer"], ["no text", [502, null], "502"]]) {

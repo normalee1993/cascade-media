@@ -39,6 +39,11 @@ HELD = ("Moss on the Moon", "Tin Whistle Summer", "Letters to a Glacier")
 HEART_GONE = "The Umbrella Orchestra"
 PROFILE_HELD = "Marble and Rain"
 COUNTS = {"heart": 5, "star": 2, "hand": 1, "leave_early": 3}
+REPEATED = "Seven Borrowed Umbrellas"      # removed from the queue
+OLD_REPEAT = "The Long Way to the Harbour"  # removal number 21: no longer listed
+REFUSED = "Lanterns over Linden Street"    # waits for its hour
+WOULD_REMOVE = "The Paper Aeroplane Club"  # only noted, by a dry run
+SINCE_STOPPED = "Nobody Feeds the Heron"   # only noted, after the brake
 
 
 def _ago(now, **kwargs):
@@ -147,8 +152,10 @@ def build(folder, live=False, now=None):
                   for ext, account, gone in ((1003, ANNA, None), (1090, ANNA, _ago(now, minutes=50)),
                                              (1091, BEN, _ago(now, minutes=50)))))
         _insert(conn, "keep_titles", *_decisions(now, live))
+        _insert(conn, "queue_guard", *_downloads(now, live))
         if live:
             _state(conn, now, {
+                "queue-guard:stopped": {"at": _ago(now, minutes=40), "count": 5},
                 "keep:hearts-held": [["movie", 1090, "heart", ANNA], ["movie", 1091, "heart", BEN]],
                 "keep:profiles-held": {"why": "many", "films": [[1300 + n, PROFILE_HELD if not n else f"Example Film {n}",
                                                                  "to" if n % 2 else "from"] for n in range(11)]}})
@@ -182,6 +189,33 @@ def _decisions(now, live):
         # The two above are kept by a heart as well.
         rows = [row for row in rows if row["ext_id"] not in (5101, 5102)]
     return rows
+
+
+def _download(number, title, reason, seen, **more):
+    show = number % 2
+    row = {"app": "sonarr" if show else "radarr", "download_id": f"demo-download-{number}", "arr_id": 1 + number,
+           "episode_ids": "[11, 12]" if show else None, "title": title,
+           "release": f"{title.replace(' ', '.')}.2160p.WEB-DL-DEMO", "indexer": "Example Indexer",
+           "size_bytes": 4_000_000_000, "reason": reason,
+           "detail": "the same release as the file you have" if reason == "repeat" else
+           "Not an upgrade for existing movie file. Existing quality: Remux-2160p. New Quality WEBDL-2160p.",
+           "first_seen": seen, "last_seen": seen, "dry": 0, "removed_at": None, "released_at": None}
+    return {**row, **more}
+
+
+def _downloads(now, live):
+    """The dry run found two, one of them still has time. In the live database 21 were
+    removed, one waits, and the brake has stopped the rest."""
+    if not live:
+        return [_download(1, WOULD_REMOVE, "repeat", _ago(now, hours=3), dry=1),
+                _download(2, "Example Film 2", "refused", _ago(now, minutes=20), dry=1)]
+    rows = [_download(10 + n, REPEATED if not n else OLD_REPEAT if n == 20 else f"Example Download {n}",
+                      "refused" if n % 3 else "repeat", _ago(now, hours=2 + 4 * n), removed_at=_ago(now, hours=1 + 4 * n))
+            for n in range(21)]
+    return rows + [_download(40, REFUSED, "refused", _ago(now, minutes=25)),
+                   _download(41, SINCE_STOPPED, "repeat", _ago(now, minutes=30), dry=1),
+                   # A dry run of last week is no news any more.
+                   _download(42, WOULD_REMOVE, "repeat", _ago(now, days=7), dry=1)]
 
 
 def serve(folder, live=False):
