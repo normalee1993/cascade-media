@@ -286,20 +286,30 @@ def _note_found_tag(conn, media_type, ext_id, info):
 
 
 def _note_earlier_tag(conn, app, media_type, ext_id, title, info, session=None):
-    """The same for a tag under a name FAVORITES_TAG had before: once the present
-    one is written next to it, nobody could tell any more that a person wrote it."""
+    """The same for a tag under the name FAVORITES_TAG had before, while keep.py still
+    writes the new one: with both on it, nobody could tell any more that a person wrote it."""
     row = _query(conn, "SELECT value FROM app_state WHERE key='keep:tag'")  # written by keep.py
     names = json.loads(row[0][0]) if row else None
-    earlier = {names["name"], *names["old"]} - {FAVORITES_TAG} if names else set()
+    earlier = {names["name"], *names["show" if media_type == "series" else media_type]} - {FAVORITES_TAG} \
+        if names else set()
     if earlier and title.get("tags") and \
             {number for name, number in _tags(app, session) if name in earlier}.intersection(title["tags"]):
-        _note_found_tag(conn, media_type, ext_id, info)
+        try:
+            _note_found_tag(conn, media_type, ext_id, info)
+        except sqlite3.Error as e:  # the protection does not depend on a note
+            log.warning(f"Favorites: could not note that a tag was there already: {e}")
 
 
 def found_tags(conn):
     """[[media_type, ext_id]] of the titles whose tag a person wrote before their heart came."""
     row = _query(conn, "SELECT value FROM app_state WHERE key=?", (FOUND_TAGS_KEY,))
     return json.loads(row[0][0]) if row else []
+
+
+def forget_found_tag(conn, media_type, ext_id):
+    found = found_tags(conn)
+    if [media_type, ext_id] in found:
+        db.set_state(conn, FOUND_TAGS_KEY, [key for key in found if key != [media_type, ext_id]])
 
 
 def stop_waiting(conn, media_type, ext_id):
@@ -322,9 +332,7 @@ def forget(conn, media_type, ext_id):
         conn.execute("DELETE FROM favorite_items WHERE media_type=? AND ext_id=?", (media_type, ext_id))
         conn.commit()
     _forget_writing_tag(conn, media_type, ext_id)
-    found = found_tags(conn)
-    if [media_type, ext_id] in found:
-        db.set_state(conn, FOUND_TAGS_KEY, [key for key in found if key != [media_type, ext_id]])
+    forget_found_tag(conn, media_type, ext_id)
     _state["dry_logged"].discard((media_type, ext_id))
     _state["unmatched"].pop((media_type, ext_id), None)
 

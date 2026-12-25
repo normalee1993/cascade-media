@@ -694,10 +694,10 @@ def _load_library(p, fresh):
         if cached and any(key[0] == kind and key[1] not in cached[1] for key in wanted - _state["absent"]):
             cached = None  # a new heart or star: its title may have been added a minute ago
         if not fresh and cached and time.monotonic() - cached[0] < LOOK_AGAIN_SECONDS:
-            p.library[kind], p.cached = _with_new_name(p, kind, cached[1]), True
+            p.library[kind], p.cached = _with_new_name(p.names, kind, cached[1]), True
             continue
         read = _read_library(kind, session=p.session)
-        p.library[kind] = read and _with_new_name(p, kind, read[0])
+        p.library[kind] = read and _with_new_name(p.names, kind, read[0])
         if read:
             _state["library"][kind] = (time.monotonic(), read[0])
         else:
@@ -705,11 +705,11 @@ def _load_library(p, fresh):
     _state["absent"] = {key for key in wanted if key[1] not in (p.library.get(key[0]) or {})}
 
 
-def _with_new_name(p, kind, titles):
+def _with_new_name(names, kind, titles):
     """The titles as if the favorites tag always had its present name: a title that
     still carries it under the name before counts as protected (`bare` until the new
     tag is written), and older names say nothing about who asked for the title."""
-    old, before = set(p.names["old"]), set(p.names[kind])
+    old, before = set(names["old"]), set(names[kind])
     if not old:
         return titles
     name = favorites.FAVORITES_TAG
@@ -742,8 +742,10 @@ def _write_new_name(p):
                           f"for {', '.join(left[:10])}{' and others' if len(left) > 10 else ''}. They still have the "
                           f"old tag, so a cleanup tool that looks for the new one may take them. It is tried again "
                           f"every 15 minutes. Adding the tag by hand helps as well.")
-    for kind in APPS:  # done for an app once its list was read; one that is not set up at the moment stays open
-        if p.names[kind] and p.library.get(kind) is not None and not bare(kind):
+    # Done for an app once its list was read. One that is not set up at the moment stays open,
+    # and so does an empty list, which is more likely a fault than the truth.
+    for kind in APPS:
+        if p.names[kind] and p.library.get(kind) and not bare(kind):
             p.names = {**p.names, kind: []}
             log.info(f"Keep: every kept {OLD_KIND[kind]} carries the tag '{favorites.FAVORITES_TAG}' now")
     if not any(p.names[kind] and getattr(ma, f"{app.upper()}_URL") for kind, (app, _, _) in APPS.items()):
@@ -754,11 +756,11 @@ def _write_new_name(p):
 def _is_ours(p, key, title):
     """True if the container wrote the favorites tag of this title."""
     row = p.rows.get(key) or {}
-    if row.get("tag_owner") in ("released", "taken"):
+    if row.get("tag_owner") in ("released", "taken") or key in p.found:
         return False
     if key in p.writing or (row.get("tag_owner") == "container" and row["arr_id"] == title["id"]):
         return True
-    return p.handled.get(key) == title["id"] and key not in p.found
+    return p.handled.get(key) == title["id"]
 
 
 def _update_tags(p):
@@ -776,9 +778,13 @@ def _update_tags(p):
                     p.signals[key] = {"state": "on", "since": _first_seen(p, key), "gone_since": None,
                                       "seen_at": p.stamp}
                     changed.add(key)
-            elif state in ("on", "removing"):
+                continue
+            if state in ("on", "removing"):
                 signal.update(state="gone" if state == "on" else "off", seen_at=p.stamp)
                 changed.add(key)
+            if (kind, ext) in p.found and not p.cached:  # what a person wrote is gone; the next one may be ours
+                p.found.discard((kind, ext))
+                favorites.forget_found_tag(p.conn, OLD_KIND[kind], ext)
     _save_signals(p, changed)
 
 
@@ -1540,7 +1546,8 @@ def place_films(conn, session=None, dry=False):
     dry = dry or favorites.is_dry_run()
     if _tag_problem():
         return None
-    if _tag_names(conn)["movie"]:
+    names = _tag_names(conn)
+    if names["movie"] and not dry:
         return None  # the tag has a new name: until all kept films carry it they would look unprotected
     try:
         refs, problem = favorites.resolve_profiles(session=session)
@@ -1555,7 +1562,7 @@ def place_films(conn, session=None, dry=False):
     queue = ma.arr_queue("radarr", session=session) if read else None
     if read is None or queue is None:
         return None
-    films, labels = read
+    films, labels = _with_new_name(names, "movie", read[0]), read[1]
     busy = {record.get("movieId") for record in queue}
     # A kept film that waits for its search: process_movie() moves it, together with the search.
     busy |= {row[0] for row in conn.execute(

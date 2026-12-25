@@ -1775,6 +1775,111 @@ class NewNameTests(KeepCase):
             self.assertIn("loved", self.marks(ext), "a person had tagged it")
         self.assertNotIn("loved", self.marks(1002), "only the heart had")
 
+    def test_that_tag_by_hand_when_the_new_one_fails_at_first(self):
+        """keep.py writes it then; it is still a person's tag."""
+        self.home.film(1001, BOT)
+        self.home.show(5001, BOT)
+        self.switch_on()
+        for ext in (1001, 5001):
+            self.home.tag(ext, "favorites")
+            self.home.heart(ANNA, ext)
+        self.rename("loved")
+        failed = []
+
+        def first(call):
+            if call.method == "PUT" and call.service not in failed:
+                failed.append(call.service)
+                return Answer(500, {})
+        self.home.before = first
+        self.loop(20, tolerate=True)
+        self.assertEqual(sorted(failed), ["radarr", "sonarr"])
+        for ext in (1001, 5001):
+            self.home.unheart(ANNA, ext)
+        self.loop(40)
+        self.command("confirm")
+        self.loop(20)
+        self.assertEqual([self.marks(ext) for ext in (1001, 5001)], [{"favorites", "loved"}] * 2)
+
+    def test_a_note_that_can_not_be_written_does_not_stop_the_tag(self):
+        self.home.film(1001, BOT)
+        self.home.show(5001, BOT)
+        self.switch_on()
+        for ext in (1001, 5001):
+            self.home.tag(ext, "favorites")
+            self.home.heart(ANNA, ext)
+        self.rename("loved")
+        with patch.object(db, "set_state", side_effect=sqlite3.OperationalError("database is locked")):
+            favorites.check_favorites(self.conn, force=True)
+        self.assertEqual([self.marks(ext) for ext in (1001, 5001)], [{"favorites", "loved"}] * 2)
+
+    def test_the_old_tag_the_container_wrote_is_nobodys_wish(self):
+        """Somebody takes only the new one off; the old one stays there and says nothing."""
+        for ext in (1001, 1002):                         # a second heart: the only one would be held back
+            self.home.film(ext, BOT)
+            self.home.heart(ANNA, ext)
+        self.switch_on()
+        self.rename("loved")
+        self.loop(20)
+        self.home.untag(1001, "loved")
+        self.loop(20)
+        self.home.unheart(ANNA, 1001)
+        self.loop(40)
+        self.assertEqual(self.marks(1001), {"favorites"})
+        self.home.heart(ANNA, 1001)
+        self.loop(20)
+        self.assertIn("loved", self.marks(1001))
+        self.home.unheart(ANNA, 1001)
+        self.loop(40)
+        self.assertNotIn("loved", self.marks(1001))
+
+    def test_a_tag_by_hand_that_is_taken_off_again(self):
+        """After that the tag for a new heart is ours, and goes with that heart."""
+        self.home.film(1001, BOT)
+        self.switch_on()
+        self.home.tag(1001, "favorites")
+        self.home.heart(ANNA, 1001)
+        self.loop(20)
+        self.assertEqual(self.decided(1001)["tag_owner"], "hand")
+        self.home.untag(1001, "favorites")
+        self.loop(40)
+        self.home.heart(BEN, 1001)
+        self.loop(20)
+        self.assertKept(1001)
+        self.home.unheart(BEN, 1001)
+        self.home.unheart(ANNA, 1001)
+        self.loop(40)
+        self.command("confirm")
+        self.loop(20)
+        self.assertEqual(self.marks(1001), set())
+
+    def test_an_empty_list_right_after_the_new_name(self):
+        self.home.film(1001, BOT)
+        self.home.heart(ANNA, 1001)
+        self.switch_on()
+        self.rename("loved")
+        asked = []
+
+        def empty(call):
+            if (call.method, call.path) == ("GET", "/api/v3/movie") and not call.query and not asked:
+                asked.append(call)
+                return Answer(200, [])
+        self.home.before = empty
+        self.loop(40)
+        self.assertEqual((len(asked), self.marks(1001)), (1, {"favorites", "loved"}))
+        self.assertEqual(self.decided(1001)["tag_owner"], "container")
+
+    def test_the_preview_of_film_moves_after_a_new_name(self):
+        self.set(KEEP_MANAGE_PROFILES="true", KEEP_MODE="dry-run")
+        self.home.film(1001, BOT, profile=BEST)
+        self.home.film(1002, BOT, profile=BEST)
+        self.home.heart(ANNA, 1002)
+        self.switch_on()
+        self.assertEqual(db.get_state(self.conn, keep.PREVIEW_KEY)["films"], ["Example Film 1001"])
+        self.rename("loved")
+        self.home.film(1003, BOT, profile=BEST)
+        self.loop(60)
+        self.assertEqual(db.get_state(self.conn, keep.PREVIEW_KEY)["films"], ["Example Film 1001", "Example Film 1003"])
+
     def test_a_name_like_a_request_tag_is_refused(self):
         self.home.film(1001, BOT)
         self.home.heart(ANNA, 1001)
