@@ -278,12 +278,16 @@ def writing_tags(conn):
 def _note_found_tag(conn, media_type, ext_id, info, arr_id):
     """The title had the tag before its heart was handled, so a person wrote it.
     keep.py asks for this later; its own calls (with a "why") don't count."""
-    if _query(conn, "SELECT 1 FROM keep_titles WHERE media_type=? AND ext_id=? AND arr_id=? AND verdict='keep' "
+    if _query(conn, "SELECT 1 FROM keep_titles WHERE media_type=? AND ext_id=? AND arr_id=? "
                     "AND tag_owner='container'", ("show" if media_type == "series" else media_type, ext_id, arr_id)):
         return  # keep.py wrote it a moment ago and has not come to the rest of this title yet
+    if "why" not in info and (media_type, int(ext_id)) not in writing_tags(conn):
+        note_found_tag(conn, media_type, ext_id)
+
+
+def note_found_tag(conn, media_type, ext_id):
     found = found_tags(conn)
-    if "why" not in info and [media_type, ext_id] not in found and \
-            (media_type, int(ext_id)) not in writing_tags(conn):
+    if [media_type, ext_id] not in found:
         db.ensure_schema(conn)
         db.set_state(conn, FOUND_TAGS_KEY, found + [[media_type, ext_id]])
 

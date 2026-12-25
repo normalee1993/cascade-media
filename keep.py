@@ -753,9 +753,15 @@ def _write_new_name(p):
     _set_state(p.conn, TAG_KEY, p.names)
 
 
+_NEVER = datetime.min.replace(tzinfo=timezone.utc)
+
+
 def _is_ours(p, key, title):
     """True if the container wrote the favorites tag of this title."""
     row = p.rows.get(key) or {}
+    if row.get("tag_owner") == "released" and key not in p.found and p.handled.get(key) == title["id"] \
+            and (p.handled_at.get(key) or _NEVER) > (_moment(row["decided_at"]) or _NEVER):
+        return True  # a heart came after somebody had taken the tag off, and the hearts job wrote it again
     if row.get("tag_owner") in ("released", "taken") or key in p.found:
         return False
     if key in p.writing or (row.get("tag_owner") == "container" and row["arr_id"] == title["id"]):
@@ -981,6 +987,9 @@ def _store(p, items):
                 and favorites.FAVORITES_TAG not in title["tags"]:
             p.found.discard(key)  # what a person wrote is gone, and the next one is ours
             favorites.forget_found_tag(p.conn, OLD_KIND[key[0]], key[1])
+        elif key not in p.found and keep and item["process"] and item["owner"] == "hand":
+            p.found.add(key)  # the row that is written now for the better copy must not make the tag ours
+            favorites.note_found_tag(p.conn, OLD_KIND[key[0]], key[1])
         new = dict(row or dict.fromkeys(_ROW), media_type=key[0], ext_id=key[1], arr_id=title["id"],
                    title=title["title"], verdict=item["verdict"], reason=item["reason"], held=item["held"])
         if not again:
