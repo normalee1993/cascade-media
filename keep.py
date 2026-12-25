@@ -782,9 +782,6 @@ def _update_tags(p):
             if state in ("on", "removing"):
                 signal.update(state="gone" if state == "on" else "off", seen_at=p.stamp)
                 changed.add(key)
-            if (kind, ext) in p.found and not p.cached:  # what a person wrote is gone; the next one may be ours
-                p.found.discard((kind, ext))
-                favorites.forget_found_tag(p.conn, OLD_KIND[kind], ext)
     _save_signals(p, changed)
 
 
@@ -980,6 +977,10 @@ def _store(p, items):
         key, title, row = item["key"], item["title"], item["row"]
         keep = item["verdict"] == "keep"
         again = item["again"]
+        if key in p.found and item["process"] and item["owner"] == "container" \
+                and favorites.FAVORITES_TAG not in title["tags"]:
+            p.found.discard(key)  # what a person wrote is gone, and the next one is ours
+            favorites.forget_found_tag(p.conn, OLD_KIND[key[0]], key[1])
         new = dict(row or dict.fromkeys(_ROW), media_type=key[0], ext_id=key[1], arr_id=title["id"],
                    title=title["title"], verdict=item["verdict"], reason=item["reason"], held=item["held"])
         if not again:

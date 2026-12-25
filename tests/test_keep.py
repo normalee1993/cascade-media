@@ -1852,6 +1852,54 @@ class NewNameTests(KeepCase):
         self.loop(20)
         self.assertEqual(self.marks(1001), set())
 
+    def tagged_by_hand_again(self, during, after):
+        """A tag by hand, then a heart. During a time in which nothing can be decided the tag
+        comes off and is written again; afterwards the heart goes."""
+        self.home.film(1001, BOT)
+        self.others(1002, 1003)
+        self.switch_on()
+        self.home.tag(1001, "favorites")
+        self.home.heart(ANNA, 1001)
+        self.loop(20)
+        during()
+        self.home.untag(1001, "favorites")
+        self.loop(20, tolerate=True)
+        self.home.tag(1001, "favorites")
+        self.loop(20, tolerate=True)
+        after()
+        self.home.unheart(ANNA, 1001)
+        self.loop(60)
+        self.assertEqual(self.marks(1001), {"favorites"})
+
+    def test_a_tag_by_hand_written_again_while_seerr_is_down(self):
+        def down():
+            self.down("seerr")
+            self.star(1001, 2)
+        self.tagged_by_hand_again(down, self.down)
+
+    def test_a_tag_by_hand_written_again_in_a_dry_run(self):
+        self.tagged_by_hand_again(lambda: self.set(KEEP_MODE="dry-run"), lambda: self.set(KEEP_MODE="on"))
+
+    def test_our_tag_is_not_taken_for_one_by_hand_while_its_title_waits(self):
+        """All new titles get their tag at once, but only ten a pass get the rest of their work."""
+        films = [1001 + n for n in range(13)]
+        for ext in films:
+            self.home.film(ext, BOT)
+        self.switch_on()
+        for ext in films:
+            self.star(ext, 9)
+        self.loop(1)
+        self.home.heart(BEN, 1013)
+        self.others(1050, 1051)
+        self.loop(40)
+        self.assertEqual({self.decided(ext)["tag_owner"] for ext in films}, {"container"})
+        self.take_star_back(1013)
+        self.home.unheart(BEN, 1013)
+        self.loop(60)
+        self.command("confirm")
+        self.loop(20)
+        self.assertEqual(self.marks(1013), set())
+
     def test_an_empty_list_right_after_the_new_name(self):
         self.home.film(1001, BOT)
         self.home.heart(ANNA, 1001)

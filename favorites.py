@@ -275,9 +275,12 @@ def writing_tags(conn):
     return {key for key, at in _writing_notes(conn).items() if datetime.fromisoformat(at) > hour_ago}
 
 
-def _note_found_tag(conn, media_type, ext_id, info):
+def _note_found_tag(conn, media_type, ext_id, info, arr_id):
     """The title had the tag before its heart was handled, so a person wrote it.
     keep.py asks for this later; its own calls (with a "why") don't count."""
+    if _query(conn, "SELECT 1 FROM keep_titles WHERE media_type=? AND ext_id=? AND arr_id=? AND verdict='keep' "
+                    "AND tag_owner='container'", ("show" if media_type == "series" else media_type, ext_id, arr_id)):
+        return  # keep.py wrote it a moment ago and has not come to the rest of this title yet
     found = found_tags(conn)
     if "why" not in info and [media_type, ext_id] not in found and \
             (media_type, int(ext_id)) not in writing_tags(conn):
@@ -292,12 +295,15 @@ def _note_earlier_tag(conn, app, media_type, ext_id, title, info, session=None):
     names = json.loads(row[0][0]) if row else None
     earlier = {names["name"], *names["show" if media_type == "series" else media_type]} - {FAVORITES_TAG} \
         if names else set()
-    if earlier and title.get("tags") and \
-            {number for name, number in _tags(app, session) if name in earlier}.intersection(title["tags"]):
-        try:
-            _note_found_tag(conn, media_type, ext_id, info)
-        except sqlite3.Error as e:  # the protection does not depend on a note
-            log.warning(f"Favorites: could not note that a tag was there already: {e}")
+    was_there = earlier and title.get("tags") and \
+        {number for name, number in _tags(app, session) if name in earlier}.intersection(title["tags"])
+    try:
+        if was_there:
+            _note_found_tag(conn, media_type, ext_id, info, title["id"])
+        elif "why" not in info:  # what a person once wrote is gone, and the next one is ours
+            forget_found_tag(conn, media_type, ext_id)
+    except sqlite3.Error as e:  # the protection does not depend on a note
+        log.warning(f"Favorites: could not note whose tag it is: {e}")
 
 
 def found_tags(conn):
@@ -576,7 +582,7 @@ def process_movie(conn, tmdb_id, info, refs, dry, session=None):
             if tag_id not in (after.get("tags") or []):
                 raise RuntimeError(f"Radarr did not apply the tag to '{label}'")
         else:
-            _note_found_tag(conn, "movie", tmdb_id, info)
+            _note_found_tag(conn, "movie", tmdb_id, info, movie_id)
         _record(conn, "movie", tmdb_id, movie_id, movie.get("title"), user, "tagged")
         log.info(f"Favorites: tagged '{label}' with '{FAVORITES_TAG}' ({where}; "
                  f"{why})")
@@ -593,7 +599,7 @@ def process_movie(conn, tmdb_id, info, refs, dry, session=None):
         _note_earlier_tag(conn, "radarr", "movie", tmdb_id, movie, info, session)
         _note_writing_tag(conn, "movie", tmdb_id)
     elif not unfinished:
-        _note_found_tag(conn, "movie", tmdb_id, info)
+        _note_found_tag(conn, "movie", tmdb_id, info, movie_id)
     # One atomic call: profile + tag + monitored. The editor endpoint only
     # touches the fields it is given, so nothing else on the movie can be
     # clobbered by a stale copy.
@@ -792,7 +798,7 @@ def process_series(conn, tvdb_id, info, dry, session=None):
         if tag_id not in (after.get("tags") or []):
             raise RuntimeError(f"Sonarr did not apply the tag to '{label}'")
     else:
-        _note_found_tag(conn, "series", tvdb_id, info)
+        _note_found_tag(conn, "series", tvdb_id, info, show["id"])
     _record(conn, "series", tvdb_id, show["id"], show.get("title"), user, "tagged")
     log.info(f"Favorites: tagged show '{label}' with '{FAVORITES_TAG}' "
              f"(all seasons; {why})")
