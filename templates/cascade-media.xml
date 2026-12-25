@@ -104,6 +104,8 @@
 
   <Config Name="Auto-Import Blocked Downloads" Target="AUTO_IMPORT_BLOCKED" Default="true" Mode="" Description="Import downloads that Sonarr or Radarr hold back with 'matched by ID, manual import required'. Files they rejected themselves are never forced. Movies need Radarr URL + API key." Type="Variable" Display="advanced" Required="false" Mask="false">true</Config>
 
+  <Config Name="Queue Guard" Target="QUEUE_GUARD" Default="off" Mode="" Description="off, dry-run or on. Removes a release that was imported before for the same film or episode, and finished downloads that Radarr or Sonarr refused because they are no better. Never a download you picked by hand." Type="Variable" Display="advanced" Required="false" Mask="false">off</Config>
+
   <Config Name="Max Webhook Connections" Target="MAX_WEBHOOK_CONNECTIONS" Default="8" Mode="" Description="Concurrent connections the webhook listener accepts (at least 2); extra connections are dropped." Type="Variable" Display="advanced" Required="false" Mask="false">8</Config>
 
   <Config Name="Max Pending Webhooks" Target="MAX_PENDING_WEBHOOKS" Default="50" Mode="" Description="Series that may wait for a webhook worker before the listener answers 503. The regular poll picks up the rest." Type="Variable" Display="advanced" Required="false" Mask="false">50</Config>

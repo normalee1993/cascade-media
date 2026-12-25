@@ -14,7 +14,7 @@ Built mostly top to bottom; two releases may be in work side by side, but they a
 | 4 | v1.14.0 | [Stars and hearts](v1.14.0-stars-and-hearts.md) decide which titles stay | released |
 | 5 | v1.15.0 | [Settings page](v1.15.0-settings-page.md): groups, phone layout, shows what is live, in dry run or off | released |
 | 6 | v1.16.0 | [New shows start small](v1.16.0-start-small.md): a few episodes, the first play fetches the rest | released |
-| 7 | v1.17.0 | The same release is never downloaded twice; refused downloads leave the queue | planned |
+| 7 | v1.17.0 | [Queue guard](v1.17.0-queue-guard.md): the same release is never downloaded twice; refused downloads leave the queue | released |
 | 8 | v1.18.0 | Storage estimator (information only, never a limit) | planned |
 | 9 | v1.19.0 | Own viewing log; choose whose history counts | planned |
 | 10 | v1.20.0 | Any AI model, with a stand-in and a test button | planned |

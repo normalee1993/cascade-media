@@ -248,9 +248,6 @@ SECTIONS = [
               group=LATER,
               help="A new episode of a season someone played within this many days is bumped "
                    "to High priority in SABnzbd. 0 turns the boost off."),
-            F("AUTO_IMPORT_BLOCKED", "Auto-import \"matched by ID\" blocks", "bool", "true", group=LATER,
-              help="Resolve Sonarr/Radarr \"matched by ID, manual import required\" blocks "
-                   "automatically. Files the *arr itself rejected are never forced."),
             F("NEW_SERIES_LOOKBACK_HOURS", "New series lookback (hours)", "int", "48", min=1, restart=True,
               advanced=True, help="How far back each poll looks for newly added series, at least. After a longer "
                                   "break it looks back to the last poll that worked."),
@@ -312,6 +309,21 @@ SECTIONS = [
               restart=True, advanced=True,
               help="How often to look for new hearts. It rides on the playback check, so "
                    "values below that interval have no extra effect."),
+        ],
+    },
+    {
+        "id": "downloads", "nav": "stays", "title": "Downloads",
+        "intro": "What happens to downloads that Radarr or Sonarr do not import by themselves.",
+        "panels": ["queue"], "panels_after": [],
+        "fields": [
+            F("QUEUE_GUARD", "Remove repeated and refused downloads", "mode", "off",
+              help="Stops a release that was imported before for the same film or episode, and removes "
+                   "finished downloads that Radarr or Sonarr refused an hour ago because they are no better "
+                   "than the file you have. Downloads you picked by hand are never touched. Start with a dry "
+                   "run: it only lists what it would remove."),
+            F("AUTO_IMPORT_BLOCKED", "Auto-import \"matched by ID\" blocks", "bool", "true",
+              help="Resolve Sonarr/Radarr \"matched by ID, manual import required\" blocks "
+                   "automatically. Files the *arr itself rejected are never forced."),
         ],
     },
     {

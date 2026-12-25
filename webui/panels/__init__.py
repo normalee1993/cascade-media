@@ -10,6 +10,6 @@ Nothing in here may import trakt_discovery (it freezes the settings when it is
 loaded) or anything heavy.
 """
 
-from . import keep, lookup, shows, status, trakt
+from . import keep, lookup, queue, shows, status, trakt
 
-MODULES = (status, trakt, keep, shows, lookup)
+MODULES = (status, trakt, keep, shows, queue, lookup)

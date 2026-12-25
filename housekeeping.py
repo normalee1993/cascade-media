@@ -16,6 +16,7 @@ import traceback
 
 import db
 import media_automation as ma
+import queue_guard
 import settings
 import trakt_ratings
 from security_utils import redact
@@ -30,12 +31,18 @@ def _stars(conn):
     return "ok" if trakt_ratings.sync(conn) else "failed"
 
 
+def _blocks(conn):
+    """Also while QUEUE_GUARD is off: what was blocked before is given back all the same."""
+    queue_guard.release_blocks(conn, ma)
+
+
 def _prune(conn):
     db.prune(conn)
 
 
 STEPS = (  # (name, seconds between two runs or 0 for every time, time limit in seconds, fn(conn))
     ("stars", 0, 60, _stars),
+    ("blocks", 24 * 3600, 60, _blocks),
     ("prune", 24 * 3600, 30, _prune),
 )
 

@@ -47,6 +47,10 @@ _PROBLEMS = {
     "keep-held-hearts": ("favorites", "Many hearts are gone at once. Their titles wait for your word."),
     "keep-held-profiles": ("favorites", "Many films would change their profile at once. They wait for your word."),
     "keep-failed": ("favorites", "Some titles could not be marked in Radarr, Sonarr or Jellyfin."),
+    "queue-guard-stopped": ("downloads", "Many downloads were removed within a day, so nothing more is removed. It waits "
+                                         "for your word."),
+    "queue-guard-loop": ("downloads", "The same film or episode was removed from the queue three times within a day. "
+                                      "Something keeps grabbing it."),
 }
 ONE_TIME = {"season-repair"}  # a message, not a state: nothing ever ends it
 
@@ -57,7 +61,8 @@ def _problems():
     titles = {}
     for key, known in db.states("alert:").items():
         if key in ONE_TIME or not isinstance(known, dict) or (
-                key.startswith("keep-") and key != "keep-setting" and not live):
+                key.startswith("keep-") and key != "keep-setting" and not live) or (
+                key.startswith("queue-guard-") and features.mode("queue") != "on"):
             continue
         if key.startswith("service-"):
             name = key.removeprefix("service-")

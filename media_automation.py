@@ -29,6 +29,7 @@ from urllib.parse import quote
 import alerts
 import db
 import force_queue
+import queue_guard
 import season_starts
 import settings
 from security_utils import (clamp_retry_after, jellyfin_auth_headers, redact, redact_exception,
@@ -3002,6 +3003,8 @@ def run_once():
                 ("watch progress", lambda: check_watch_progress(conn)),
                 ("missed episodes", lambda: repair_missed_episodes(conn)),
                 ("in-progress boost", lambda: boost_in_progress_episodes(conn)),
+                # Before the imports by ID, which go past Radarr's and Sonarr's own checks.
+                ("queue guard", lambda: queue_guard.check(conn, sys.modules[__name__])),
                 ("blocked imports", lambda: resolve_all_blocked_imports()),
                 ("database cleanup", lambda: cleanup_stale_db_entries(conn))):
             try:

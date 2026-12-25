@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v1.17.0] - 2026-12-24
+
+The same release is not downloaded twice any more, and downloads that Radarr or Sonarr refuses no longer stay in the queue for ever. Off until you switch it on.
+
+### Added
+- **`QUEUE_GUARD`** (off, dry-run, on) removes a download from the queue if the same release was imported before for the same film or episode, or if it was refused as no better for an hour and you have a file. What you picked by hand is never touched.
+- **A brake:** after 5 removals within 24 hours it stops with an alert and only looks, until you let it go on.
+- An alert when the same title is refused three times within a day.
+- **The page Downloads** shows what was removed and why, what waits, and how much space that saved. The setting for stuck imports (`AUTO_IMPORT_BLOCKED`) moved there.
+- `python queue_guard.py status | resume | replay`. `replay` counts the repeats in your past downloads.
+
+### Notes
+- A removed release is put on the blocklist of Radarr or Sonarr. It is taken back within a day after you delete the file or give the title a heart or a high star, also after you switched the guard off again.
+- SemVer: MINOR. One new setting, off by default, and one new table. 1800 unit tests.
+
 ## [v1.16.0] - 2026-12-24
 
 New shows can start small: a few episodes now, the rest of the season the moment somebody presses Play, ahead of everything else in the queue. Off until you choose a number. Shows you already have stay as they are.
@@ -596,6 +611,7 @@ Initial public release.
 - **Docker image** published to GHCR (`ghcr.io/normalee1993/cascade-media`).
 - **Unraid Community Applications template** in `templates/cascade-media.xml`.
 
+[v1.17.0]: https://github.com/normalee1993/cascade-media/releases/tag/v1.17.0
 [v1.16.0]: https://github.com/normalee1993/cascade-media/releases/tag/v1.16.0
 [v1.15.0]: https://github.com/normalee1993/cascade-media/releases/tag/v1.15.0
 [v1.14.0]: https://github.com/normalee1993/cascade-media/releases/tag/v1.14.0

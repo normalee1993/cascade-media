@@ -16,17 +16,18 @@
 6. [media_automation.py - Core TV Automation](#media_automationpy---core-tv-automation)
 7. [season_starts.py - New shows start small](#season_startspy---new-shows-start-small)
 8. [force_queue.py - The order in SABnzbd](#force_queuepy---the-order-in-sabnzbd)
-9. [trakt_discovery.py - Content Discovery Engine](#trakt_discoverypy---content-discovery-engine)
-10. [favorites.py - Favorites Job](#favoritespy---favorites-job)
-11. [keep.py - What stays](#keeppy---what-stays)
-12. [webui/ - Settings Web GUI](#webui---settings-web-gui)
-13. [Shared modules: settings, db, alerts, ops](#shared-modules-settings-db-alerts-ops)
-14. [Environment Variables - Complete Reference](#environment-variables---complete-reference)
-15. [Database Schema](#database-schema)
-16. [API Integrations](#api-integrations)
-17. [Execution Flows](#execution-flows)
-18. [Filter Pipeline](#filter-pipeline)
-19. [Docker and Deployment](#docker-and-deployment)
+9. [queue_guard.py - No repeats, clean queue](#queue_guardpy---no-repeats-clean-queue)
+10. [trakt_discovery.py - Content Discovery Engine](#trakt_discoverypy---content-discovery-engine)
+11. [favorites.py - Favorites Job](#favoritespy---favorites-job)
+12. [keep.py - What stays](#keeppy---what-stays)
+13. [webui/ - Settings Web GUI](#webui---settings-web-gui)
+14. [Shared modules: settings, db, alerts, ops](#shared-modules-settings-db-alerts-ops)
+15. [Environment Variables - Complete Reference](#environment-variables---complete-reference)
+16. [Database Schema](#database-schema)
+17. [API Integrations](#api-integrations)
+18. [Execution Flows](#execution-flows)
+19. [Filter Pipeline](#filter-pipeline)
+20. [Docker and Deployment](#docker-and-deployment)
 
 ---
 
@@ -132,7 +133,7 @@ SCHEDULER (scheduler.py) orchestrates everything:
   - Startup catch-up (off by default): once -> media_automation.py catchup
   In its own process:
   - Playback loop: every 45 s -> steps "playback", "season-fetch", "force-queue",
-    "favorites" and "keep"
+    "queue-guard", "favorites" and "keep"
   - Watchdog: every 60 s, and every 15 min the check for silent stops (alerts.py)
   - Settings web GUI on port 9292 (webui/)
 ```
@@ -147,6 +148,7 @@ SCHEDULER (scheduler.py) orchestrates everything:
 | `media_automation.py` | TV show lifecycle - monitoring, unlocking, queue management; matched-by-ID auto-import (Sonarr and Radarr); the HTTP helpers for all services in the house |
 | `season_starts.py` | New shows start small, and the fetch of every unlocked season (v1.16.0) |
 | `force_queue.py` | The order of those downloads in SABnzbd (v1.16.0) |
+| `queue_guard.py` | Takes repeated and refused downloads out of the queues of Radarr and Sonarr (v1.17.0) |
 | `trakt_discovery.py` | Content discovery - Trakt + TMDB + Seerr with 13-stage filter + AI (Gemini) source, `validate`, `test-alert` |
 | `taste_profile.py` | Statistical taste profile for AI discovery (v1.10.0) - Trakt/TMDB/Jellyfin stats rendered into the prompt |
 | `favorites.py` | Favorites job (v1.12.0) - Jellyfin hearts -> Radarr profile upgrade + tag, Sonarr tag, SABnzbd priority |
@@ -166,7 +168,7 @@ SCHEDULER (scheduler.py) orchestrates everything:
 | `webui/schema.py` | Catalogue of every setting, by page: type, default, limits, help, restart flag. **Must change with `.env.example`** |
 | `webui/server.py` | Password-protected GUI HTTP server (thread of the scheduler): login, cross-site check, route tables, configuration, restart |
 | `webui/features.py` | Which part is live, in dry run or off, and what waits for a restart (v1.15.0) |
-| `webui/panels/` | Routes of the page's panels: `status.py`, `trakt.py`, `keep.py`, `shows.py` (v1.16.0), and `lookup.py` for names (v1.15.0) |
+| `webui/panels/` | Routes of the page's panels: `status.py`, `trakt.py`, `keep.py`, `shows.py` (v1.16.0), `queue.py` (v1.17.0), and `lookup.py` for names (v1.15.0) |
 | `webui/runs.py` | The last poll, in memory (v1.15.0) |
 | `webui/db.py` | Read-only database queries for the panels (v1.15.0) |
 | `webui/jobs.py` | Longer work in child processes, with progress (v1.15.0) |
@@ -213,7 +215,7 @@ All but the main thread are daemon threads.
 | Main | always | Prepares the database, starts the others, then the poll loop every `RUN_INTERVAL_MINUTES` with housekeeping after each poll; handles SIGTERM/SIGINT |
 | Webhook server | always | `BoundedThreadingHTTPServer` on `WEBHOOK_PORT`. Each connection gets a thread and a 30 s deadline timer, at most `MAX_WEBHOOK_CONNECTIONS` at once |
 | Webhook workers (3) | always | One child process per queued series, so up to three webhooks run side by side |
-| Playback loop (`playback-<n>`) | always | Every `PLAYBACK_CHECK_INTERVAL` seconds its steps, one after another: `playback` (`media_automation.check_active_playback`, 30 s in total), `season-fetch` (`season_starts.drive`, 30 s), `force-queue` (`force_queue.enforce`, 20 s), then `favorites` (`favorites.check_favorites`) and `keep` (`keep.check`), 60 s each. 10 s per call, one try. Owns one SQLite connection and one `requests.Session` |
+| Playback loop (`playback-<n>`) | always | Every `PLAYBACK_CHECK_INTERVAL` seconds its steps, one after another: `playback` (`media_automation.check_active_playback`, 30 s in total), `season-fetch` (`season_starts.drive`, 30 s), `force-queue` (`force_queue.enforce`, 20 s), `queue-guard` (`queue_guard.check`, 30 s), then `favorites` (`favorites.check_favorites`) and `keep` (`keep.check`), 60 s each. 10 s per call, one try. Owns one SQLite connection and one `requests.Session` |
 | Playback watchdog | always | Every 60 s: starts a fresh loop if no step finished for max(10 × interval, 15 min); the stale one ends if it ever wakes. Every 15 min: `alerts.tick()` on its own short-lived connection |
 | Trakt discovery | `TRAKT_DISCOVERY_ENABLED` | Sleeps until `TRAKT_DISCOVERY_TIME`, then runs discovery as a child process |
 | Web GUI (`webui`) | `WEBUI_PASSWORD` set | HTTP server on `WEBUI_PORT`, one thread per request |
@@ -438,6 +440,37 @@ Added in v1.16.0. `enforce()` is the loop step after `season-fetch`. It looks on
 
 ---
 
+## queue_guard.py - No repeats, clean queue
+
+### Purpose
+Added in v1.17.0, off by default (`QUEUE_GUARD`: `off`, `dry-run`, `on`; read live). `DRY_RUN=true` turns `on` into `dry-run`. While it is off, no request is made.
+
+### When
+`check()` is a step of the playback loop after `force-queue` (30 s in total) and runs in every poll before the matched-by-ID imports. A lock (`queue-guard`) lets one process at a time do it. A download is looked at when it is new, when its refusal appears or disappears, when its hour is over, and otherwise every 10 minutes. With nothing new in the queues a pass costs one request per app.
+
+### What goes
+Each download is judged as a whole. It is left alone for good if Radarr or Sonarr has no grab record for it, or if the record does not say that it was chosen automatically (`releaseSource` is `Rss`, `Search`, `UserInvokedSearch` or `ReleasePush`).
+
+- **Repeat** (`repeat_reason()`): another download of the same release was imported for the film, or for every episode, and there is a file now. Sonarr names the imports of a season pack after its files, so the grab of the same download says which release it was. Names are compared without case, separators and the endings reposters add. A file that was deleted for any reason but an upgrade forgets what came before. A heart or star given after the import allows one more, unless the file is this very release.
+- **Refused** (`refusal()`): finished, waiting for import, and Radarr or Sonarr says it is not an upgrade, not a quality revision upgrade or not a custom format upgrade. It must stay refused for 60 minutes, and the film or every episode must have a file. Any other text leaves the download alone; for a repeat, the "matched by ID" text does not count as one.
+
+### The removal
+1. The queue and the files are read once more. If the download is importing, gone or no longer refused, or a file is missing now, nothing happens.
+2. The row and a note (`queue-guard:removing`) are written, then one `DELETE /queue/{id}?removeFromClient=true&blocklist=true&skipRedownload=true` is sent, and the row is completed. After a crash, an error or a lost answer the next pass looks in the app's history: only a `downloadFailed` event proves the removal. A queue without the download proves nothing, because Radarr and Sonarr show an empty one while they can't reach SABnzbd; then it is looked at again for a day. So is a download that stays listed as failed.
+3. Not more than 5 within 24 hours, both apps together, with those that are not proven yet. After `resume` it counts from zero. The next one stops the guard (`queue-guard:stopped`), with one alert (`queue-guard-stopped`). From then on it only looks, until `resume` or the button on the page.
+4. Three refusals of the same film or episode within 24 hours send the alert `queue-guard-loop`.
+
+`release_blocks()` runs once a day in `housekeeping.py` (step `blocks`, also after the guard was switched off; a dry run only logs). The entry that the guard put on the blocklist is taken back if the title has no file any more, or got a heart or a star after the removal, unless the release is the file that is there now, by today's history. An entry counts as ours by release, indexer and time, because a person's block has the same text. For a film, `favorites.py` calls `before_search()` right before it searches for the better copy, because an old post does not come back over RSS.
+
+### CLI Commands
+| Command | Description |
+|---|---|
+| `python queue_guard.py status` | What was removed, what waits for its hour, whether it has stopped |
+| `python queue_guard.py resume` | Let it go on after it has stopped |
+| `python queue_guard.py replay` | How many past downloads were repeats, from the whole history. Only reads. Hearts and stars are ignored, so the number is an upper limit |
+
+---
+
 ## trakt_discovery.py - Content Discovery Engine
 
 ### Purpose
@@ -581,7 +614,7 @@ Added in v1.14.0, off by default (`KEEP_MODE`). Decides from hearts, stars and h
 | `trakt_ratings.py` | Copies the ratings of the Trakt account to `trakt_ratings`. A rating of 3, 7 or 10 at exactly 00:00:00 is a thumb of a streaming app and never decides anything |
 | `people.py` | Who is who: the Jellyfin account behind `AI_PROFILE_JELLYFIN_USER`, and each account's number in Seerr. Cached for 10 minutes; a failed read is not cached |
 | `maintainerr.py` | Client for Maintainerr: read the rules and "Leaving Soon", start a rule run. It never adds a title |
-| `housekeeping.py` | Small background jobs in a child process of their own: `stars` and `prune` |
+| `housekeeping.py` | Small background jobs in a child process of their own: `stars`, `blocks` and `prune` |
 | `favorites.py` | Still does the work after a new heart; `keep.py` uses the same functions for a star |
 
 ### The decision
@@ -618,7 +651,7 @@ These do nothing:
 ### Where it runs
 - `keep.check()` is a step of the playback loop, right after `favorites` (60 s in total, at most every `FAVORITES_CHECK_INTERVAL_SECONDS`). A quiet pass costs one Jellyfin request per account. The lists of Radarr and Sonarr are used for 15 minutes and read again before anything changes, or when a heart or star belongs to a title they don't have.
 - Film profiles (`KEEP_MANAGE_PROFILES`) are looked at every 15 minutes. A film with a Remux file or the tag belongs on `FAVORITES_TO_PROFILE`, any other on `FAVORITES_FROM_PROFILE`. Films on another profile, with an unknown file quality or with a download in Radarr's queue are left alone. No search.
-- `housekeeping.py` runs after every poll in a child process (never two at once, stopped after 15 minutes). `stars` asks Trakt whether a rating changed and reads the lists if so, once a day anyway, and while a removed star waits for its second look 10 minutes later. It is skipped while `KEEP_MODE` or `KEEP_STAR_THRESHOLD` is `off`. `prune` deletes old rows of `job_runs` once a day.
+- `housekeeping.py` runs after every poll in a child process (never two at once, stopped after 15 minutes). `stars` asks Trakt whether a rating changed and reads the lists if so, once a day anyway, and while a removed star waits for its second look 10 minutes later. It is skipped while `KEEP_MODE` or `KEEP_STAR_THRESHOLD` is `off`. `blocks` gives back releases that `queue_guard.py` had blocked, `prune` deletes old rows of `job_runs` and `queue_guard`, both once a day.
 - After a tag changed, Maintainerr's rules are started for that type, at most every 10 minutes. 30 minutes after a title was kept, `keep.py` looks whether it has left "Leaving Soon" and alerts if not: Maintainerr does not look at tags again when it deletes.
 
 ### CLI Commands
@@ -636,13 +669,13 @@ These do nothing:
 ## webui/ - Settings Web GUI
 
 ### Purpose
-A browser page (v1.13.0, rebuilt in v1.15.0) for viewing and changing every setting in `.env.example`, seeing what is live, in dry run or off, connecting Trakt, testing connections and restarting the scheduler. Stdlib only; runs as a daemon thread inside the scheduler process. Off unless `WEBUI_PASSWORD` is set. How to use it is in the [README](README.md#web-gui). It informs and changes settings. It decides nothing about titles, with one exception: letting go what a brake of `keep.py` holds back.
+A browser page (v1.13.0, rebuilt in v1.15.0) for viewing and changing every setting in `.env.example`, seeing what is live, in dry run or off, connecting Trakt, testing connections and restarting the scheduler. Stdlib only; runs as a daemon thread inside the scheduler process. Off unless `WEBUI_PASSWORD` is set. How to use it is in the [README](README.md#web-gui). It informs and changes settings. It decides nothing about titles, with two exceptions: letting go what a brake of `keep.py` holds back, and letting `queue_guard.py` go on after its brake.
 
 ### How settings are stored and applied
 - Saved settings go to `gui_settings.json` next to the SQLite DB (`/data`, mode 660, written atomically). The container's `.env` is never modified.
 - `webui.overlay.apply()` is the first thing every entrypoint does (`scheduler.py`, `media_automation.py`, `trakt_discovery.py`, and `settings.py` for everything that imports it): it layers the file over `os.environ` before any configuration is read. **GUI values win over `.env`.** A missing or corrupt file is ignored (never blocks startup).
 - `--dry-run` on the command line sets `DRY_RUN=true` after that (v1.13.2), so it also wins over a saved `DRY_RUN=false`. `scheduler.py --dry-run` hands the flag to every poll, webhook and discovery run it starts. An `-e DRY_RUN=true` given to `docker exec` does not. Older images ignore the flag and run for real.
-- Poll, webhook, discovery and `docker exec` runs are fresh processes, so they pick up saved settings on their next run. Settings read by the long-running scheduler process (its schedule, the in-process playback monitor and favorites job, service URLs/keys, `WEBHOOK_SECRET`) carry `restart=True` in the schema and apply after **Restart scheduler**. `KEEP_*`, `MAINTAINERR_URL`, `NEW_SHOW_*`, the Trakt app and the alert settings are read live, and `AUTO_IMPORT_BLOCKED` only by the poll, so these need no restart.
+- Poll, webhook, discovery and `docker exec` runs are fresh processes, so they pick up saved settings on their next run. Settings read by the long-running scheduler process (its schedule, the in-process playback monitor and favorites job, service URLs/keys, `WEBHOOK_SECRET`) carry `restart=True` in the schema and apply after **Restart scheduler**. `KEEP_*`, `MAINTAINERR_URL`, `NEW_SHOW_*`, `QUEUE_GUARD`, the Trakt app and the alert settings are read live, and `AUTO_IMPORT_BLOCKED` only by the poll, so these need no restart.
 - **What waits for a restart** (`features.py`): `server.start()` calls `remember_running()`, which keeps the values of all `restart=True` settings. `waiting_keys()` returns those that differ from what a new process would read now, so changing a setting back takes it off the list. That is read from the file, not from the scheduler's environment, so a file that `ops.py restore` has replaced counts too.
 - Restart = graceful shutdown (same path as SIGTERM) followed by `os.execv` of `scheduler.py`. It keeps PID 1, so it works with any container restart policy and never needs `docker compose`.
 - Protected keys are never taken from the GUI file: `WEBUI_PASSWORD`, `WEBUI_PORT`, `WEBUI_ENABLED` (reserved, not used), `WEBHOOK_PORT`, `DATA_DIR`, `DB_PATH`, `CONFIG_OVERRIDES_PATH`.
@@ -678,7 +711,8 @@ The page never hides a changed or wrong field, whatever `show_if` or Advanced sa
 | `keep` | Keeping titles | `KEEP_MODE`; `on` is a dry run while `FAVORITES_DRY_RUN` is on |
 | `shows` | New shows and seasons | `season_starts.describe()`; no database. Its two buttons fill in fields and save nothing |
 | `profiles` | Keeping titles | Like `keep` if `KEEP_MANAGE_PROFILES` is on, otherwise `off` |
-| `imports` | New shows and seasons | `AUTO_IMPORT_BLOCKED` |
+| `queue` | Downloads | `QUEUE_GUARD` |
+| `imports` | Downloads | `AUTO_IMPORT_BLOCKED` |
 
 `mode` is what runs now, not what was saved: a `restart=True` setting counts with its value from the start of the scheduler. `discovery` and `imports` run in new processes, so there `DRY_RUN` and `AUTO_IMPORT_BLOCKED` count as they are saved in the file at this moment. An empty switch is off, whatever its default is, as in the program.
 
@@ -696,6 +730,8 @@ The page never hides a changed or wrong field, whatever `show_if` or Advanced sa
 | `GET /api/keep` | Keeping titles: the mode, `counts`, `preview` (dry run only), the 20 `recent` decisions and what is `held` (live only), `leftover` (off, but titles were marked `leave-early`). Titles in `keep:not-there` are not counted. `held` has the `reasons` as sentences, `early` (so many will get `leave-early`) and a `fingerprint` of everything that is held |
 | `POST /api/keep/confirm` | **Let them go**: `{"fingerprint"}` from the page's last `GET /api/keep`. Runs the function behind `keep.py confirm`, under the same lock. 409 if something else is held by now, while the part is not live, or while the scheduler is busy with the same titles for more than 20 s |
 | `GET /api/shows/examples` | New shows and seasons: the sentence for each choice of first episodes, last episode and previews, for a show with 3 seasons of 8 episodes |
+| `GET /api/queue` | Downloads: the mode, `stopped`, the last removals, what waits for its hour, in a dry run what it would remove, and the space saved |
+| `POST /api/queue/resume` | Lets the queue guard go on after it has stopped. 409 while the database is busy |
 | `GET /api/lookup/people`, `/api/lookup/profiles` | `{"items": [{"value", "label"}]}`: Jellyfin accounts, Radarr's quality profiles. Good answers are kept for 60 s; 502 if the service doesn't answer or is not set up |
 
 Errors are `{"error": "…"}`. A body over 256 KB gets 413. Any crash inside a route is a 500 with a neutral text; the log gets the path, the kind of error, file and line, never the query, the body or the error's own text.
@@ -794,6 +830,7 @@ Defaults and meaning are in the [README table](./README.md#environment-variables
 | Users | `JELLYFIN_USER_IDS` | `media_automation.py`, `favorites.py`, `validate` |
 | | `SEERR_USER_ID` | `trakt_discovery.py` |
 | Cascade | `WATCH_THRESHOLD`, `NEW_SERIES_LOOKBACK_HOURS`, `INPROGRESS_BOOST_WINDOW_DAYS`, `AUTO_IMPORT_BLOCKED` | `media_automation.py` |
+| Downloads | `QUEUE_GUARD` | `queue_guard.py`; read live, no restart |
 | | `DRY_RUN` | every script |
 | New shows | `NEW_SHOW_FIRST_EPISODES`, `NEW_SHOW_LAST_EPISODE`, `NEW_SHOW_PREVIEWS`, `NEW_SHOW_REST_TRIGGER`, `NEW_SHOW_REST_PRIORITY` | `season_starts.py`, `media_automation.py`; read live, no restart |
 | Scheduler and webhook | `RUN_INTERVAL_MINUTES`, `PLAYBACK_CHECK_INTERVAL`, `RUN_CATCHUP_ON_START`, `WEBHOOK_PORT`, `WEBHOOK_SECRET`, `MAX_WEBHOOK_CONNECTIONS`, `MAX_PENDING_WEBHOOKS`, `SCRIPT_TIMEOUT_MINUTES`, `TRAKT_SCRIPT_TIMEOUT` | `scheduler.py` |
@@ -916,6 +953,18 @@ PRIMARY KEY (sonarr_id, season_number)
 -- monitored_at, searched_at, search_rounds: the steps of the fetch that are done
 ```
 
+**`queue_guard`** (v1.17.0) - Downloads that were removed from the queue, or wait for it. Owner: `queue_guard.py`
+
+| Column | Type | Description |
+|---|---|---|
+| `app`, `download_id` | TEXT | `radarr` or `sonarr`, and the download's ID there. Primary key |
+| `arr_id`, `episode_ids` | INTEGER, TEXT | Film or series; the episodes as a JSON list |
+| `title`, `release`, `indexer`, `size_bytes` | | What it was |
+| `reason`, `detail` | TEXT | `repeat` or `refused`, and why |
+| `first_seen`, `last_seen` | TEXT | ISO times. Rows go after 90 days, a removal only once its block was given back (`released_at`) |
+| `dry` | INTEGER | 1 = only noted in a dry run |
+| `removed_at`, `released_at` | TEXT | When it was removed; when its blocklist entry was taken back |
+
 **`priority_boosts`** - Seasons whose downloads were moved up in SABnzbd. No longer written since v1.16.0. Owner: `media_automation.py`
 ```sql
 sonarr_id INTEGER, season_number INTEGER, boosted_at TEXT
@@ -975,6 +1024,9 @@ key TEXT PRIMARY KEY, value TEXT, updated_at TEXT
 -- "marked:<user id>"          times at which lists or whole shows were marked as watched
 -- "new-series:looked-until"   start of the last poll that left no new show open
 -- "every:season-fetch"        the last look at seasons that have been fetched for more than 30 minutes
+-- "queue-guard:stopped"        time and number of removals when the brake stopped it
+-- "queue-guard:resumed"        when somebody let it go on; removals before that no longer count
+-- "queue-guard:removing"       removals asked for but not confirmed yet, per app
 -- "alerts.since"   when the check for silent stops ran for the first time
 -- "alerts.last-tick", "alerts.probe"   when it ran last, and its test write
 -- "alerts.discovery-off"   from when the 26 hours count again (discovery off, dry run, or a long gap)
@@ -1179,8 +1231,8 @@ Every 15m -> media_automation.py
    -> An episode of a waiting season, or E01 of a locked one: unlock that season
    -> Season >= 75% of its aired episodes: unlock next, priority High
 -> Once after the update to v1.13.4: fetch missed episodes
--> In-progress boost, blocked imports, database cleanup
-Then -> housekeeping.py: stars from Trakt, old rows
+-> In-progress boost, queue guard, blocked imports, database cleanup
+Then -> housekeeping.py: stars from Trakt, blocks that are given back, old rows
 ```
 
 ### Flow 3: Playback Detection
@@ -1191,6 +1243,7 @@ Every 45s, inside the scheduler -> check_active_playback
    -> claim the season -> flag and episodes on -> SeasonSearch
 -> then the season-fetch step: what failed or is still missing
 -> then the force-queue step: its downloads to the top of SABnzbd, in order
+-> then the queue-guard step: repeated and refused downloads out of the queue
 -> then the favorites step: a new heart protects and upgrades
 -> then the keep step: hearts, tags, stars -> verdict -> tags
 ```

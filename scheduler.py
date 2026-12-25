@@ -34,6 +34,7 @@ from security_utils import redact, safe_log
 # and the loop/error boundary. The dependency is one-directional: scheduler
 # imports media_automation, media_automation MUST NEVER import scheduler.
 import media_automation
+import queue_guard
 from webui import jobs as webui_jobs, runs as webui_runs, server as webui_server
 # The favorites job rides on the playback loop (same thread, conn and session).
 import favorites
@@ -901,6 +902,9 @@ def playback_check_loop(generation=None):
                 conn, media_automation, session=session, stop_event=shutdown_event), 30),
             # Last of the three, so that it sees the downloads they started.
             ("force-queue", lambda: force_queue.enforce(conn, media_automation, session=session), 20),
+            # No-op while QUEUE_GUARD is off.
+            ("queue-guard", lambda: queue_guard.check(
+                conn, media_automation, session=session, stop_event=shutdown_event), 30),
             # No-op unless FAVORITES_ENABLED; self-throttled to its own interval.
             ("favorites", lambda: favorites.check_favorites(
                 conn, session=session, stop_event=shutdown_event), 60),

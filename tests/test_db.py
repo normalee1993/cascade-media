@@ -387,12 +387,17 @@ class PruneTests(DbCase):
             for days in (0, 100, 399, 401, 900):
                 conn.execute("INSERT INTO job_runs (job, started_at) VALUES (?, ?)",
                              (f"d{days}", db.iso(T0 - timedelta(days=days))))
+            for days in (0, 89, 91):
+                conn.execute("INSERT INTO queue_guard (app, download_id, reason, first_seen, last_seen) "
+                             "VALUES ('radarr', ?, 'repeat', ?, ?)",
+                             (f"d{days}", db.iso(T0 - timedelta(days=200)), db.iso(T0 - timedelta(days=days))))
         db.set_state(conn, "alerts.since", db.iso(T0 - timedelta(days=900)))
-        self.assertEqual(db.prune(conn, now=T0), {"job_runs": 2})
+        self.assertEqual(db.prune(conn, now=T0), {"job_runs": 2, "queue_guard": 1})
+        self.assertEqual([r[0] for r in conn.execute("SELECT download_id FROM queue_guard ORDER BY 1")], ["d0", "d89"])
         self.assertEqual([r[0] for r in conn.execute("SELECT job FROM job_runs ORDER BY id")],
                          ["d0", "d100", "d399"])
         self.assertIsNotNone(db.get_state(conn, "alerts.since"))
-        self.assertEqual(db.prune(conn, now=T0), {"job_runs": 0})
+        self.assertEqual(db.prune(conn, now=T0), {"job_runs": 0, "queue_guard": 0})
 
     def test_every_rule_names_a_table_of_the_schema(self):
         tables = {name for name, _ in db.SCHEMA}

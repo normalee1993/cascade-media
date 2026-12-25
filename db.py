@@ -137,11 +137,27 @@ SCHEMA = (
             finished_at TEXT,
             PRIMARY KEY (sonarr_id, season_number)
         )"""),
+    ("queue_guard", """
+        CREATE TABLE IF NOT EXISTS queue_guard (
+            app TEXT NOT NULL,
+            download_id TEXT NOT NULL,
+            arr_id INTEGER, episode_ids TEXT,
+            title TEXT, release TEXT, indexer TEXT, size_bytes INTEGER,
+            reason TEXT NOT NULL,
+            detail TEXT,
+            first_seen TEXT NOT NULL, last_seen TEXT NOT NULL,
+            dry INTEGER NOT NULL DEFAULT 0,
+            removed_at TEXT,
+            released_at TEXT,
+            PRIMARY KEY (app, download_id)
+        )"""),
 )
 
 # What prune() deletes: (table, SQL with one ? for the cutoff time, days to keep).
 RETENTION = (
     ("job_runs", "DELETE FROM job_runs WHERE started_at < ?", 400),
+    ("queue_guard", "DELETE FROM queue_guard WHERE last_seen < ? "
+     "AND (removed_at IS NULL OR released_at IS NOT NULL)", 90),  # else nobody would know whose block it is
 )
 
 

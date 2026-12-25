@@ -79,6 +79,27 @@ Sonarr and Radarr sometimes park a perfectly good download in the queue with **"
 
 Safeguards (v1.11.0): a manual import bypasses the *arr's own import checks, so the script never forces through a file the *arr itself rejected (Sample, "Not an upgrade", not in the grabbed release, …), skips sample files, and skips the whole download if two files would map to the same movie or episode (one would silently replace the other). Each download is imported once per cycle, even when Sonarr lists a season pack once per episode, and only the *arr's own "matched to series/movie by ID" message triggers it — never the release name. Run with `DRY_RUN=true` to see exactly which files would be imported.
 
+### No repeats, clean queue
+
+Off by default (`QUEUE_GUARD`). It looks at the queues of Radarr and Sonarr about once a minute and takes two kinds of downloads out:
+
+- **Repeats.** Radarr and Sonarr sometimes grab a release that they imported before for the same film or episode, delete it as an "upgrade" of itself and start again. The second download of the same release is stopped, also when it comes through another indexer.
+- **Refused downloads.** A finished download that is "not an upgrade" stays in the queue for ever and fills the disk. It goes after 60 minutes, if you have a file for the film or for every episode in it.
+
+**Never touched:** what you picked by hand in Radarr or Sonarr, a title without a file, a season pack with an episode you don't have yet, and every download with another message, such as "Not enough free space". If something can't be read, nothing is removed.
+
+**It forgets when you want the release again:** after you deleted the file, and once after a heart or a high star that came later. A removed release is on the blocklist of Radarr or Sonarr; that entry is taken back within a day, and for a film with a new heart or star right before the search for the better copy. Entries you made yourself stay.
+
+**Brake:** after 5 removals within 24 hours it stops, sends an alert and only looks. Let it go on with the button on the page **Downloads** or with `resume`.
+
+Start with `dry-run`: the page and the log show what it would remove.
+
+```bash
+docker exec cascade-media python -u /app/queue_guard.py status   # what was removed, what waits
+docker exec cascade-media python -u /app/queue_guard.py resume   # let it go on after it has stopped
+docker exec cascade-media python -u /app/queue_guard.py replay   # how many past downloads were repeats; only reads, takes a while
+```
+
 ### Favorites: heart a title to protect it (and upgrade a movie)
 
 Off by default. When a tracked user hearts something in Jellyfin (its web page or phone app; another player only counts if it saves favorites in Jellyfin), the favorites job acts on it within about a minute:
@@ -435,8 +456,9 @@ Then open `http://<server-ip>:9292` and log in with any username and that passwo
 | | Networks and streaming | The rules that need a TMDB key |
 | | AI model | The Gemini key and the model |
 | | Taste | The taste profile, and whose Trakt account this is |
-| What stays and downloads | New shows and seasons | How a new show starts, when a season unlocks, the priority boost, stuck imports |
+| What stays and downloads | New shows and seasons | How a new show starts, when a season unlocks, the priority boost |
 | | Keeping titles | Hearts, stars and film profiles, and what they decided |
+| | Downloads | Repeated and refused downloads: what was removed and why, what waits. Stuck imports |
 | System | Connections | Addresses and keys of the other services |
 | | Trakt account | Is Trakt connected? Connect it here |
 | | Schedule and safety | The general dry run, how often Cascade looks, the webhook secret |
@@ -500,6 +522,7 @@ All configuration is done via the `.env` file (see `.env.example` for a template
 | `RADARR_URL` | | Radarr server URL (enables movie auto-import and the favorites job, and tells AI discovery which movies you have) |
 | `RADARR_API_KEY` | | Radarr API key |
 | `AUTO_IMPORT_BLOCKED` | `true` | Auto-resolve Sonarr/Radarr "matched by ID — Manual Import required" queue blocks (Radarr handling needs `RADARR_URL`/`RADARR_API_KEY`). Files the *arr rejected (sample, not an upgrade, …) and ambiguous multi-file downloads are never forced — see [Matched-by-ID auto-import](#matched-by-id-auto-import) |
+| `QUEUE_GUARD` | `off` | `off`, `dry-run` or `on`: remove a release that was imported before for the same film or episode, and finished downloads that Radarr or Sonarr refused because they are no better. |
 | `JELLYFIN_URL` | Required | Jellyfin server URL |
 | `JELLYFIN_API_KEY` | | Jellyfin API key |
 | `SEERR_URL` | Required | Seerr server URL |
@@ -782,8 +805,10 @@ With a webhook or email configured (`ALERT_*`, `SMTP_*`), the container tells yo
 | The playback check hangs | The loop had to be restarted twice within a day, or is switched off *(v1.13.2+)* |
 | Many seasons were switched on in Sonarr | Seasons that wait for their first play were switched on in more than 3 shows at once; nothing is fetched *(v1.16.0+)* |
 | SABnzbd has stopped: its disk is full | Somebody waits for episodes, but SABnzbd is paused and has no room *(v1.16.0+)* |
+| Many downloads were removed | The queue guard took 5 downloads out within 24 hours and found one more; it only looks until you let it go on *(v1.17.0+)* |
+| The same title was refused three times | Within 24 hours; something keeps grabbing it *(v1.17.0+)* |
 
-The last six are remembered across restarts: one message, a reminder after three days if nothing changed, and at most six a day in total. Test your channels with [`test-alert --verify`](#test-alert---verify--confirm-alert-delivery).
+The last eight are remembered across restarts: one message, a reminder after three days if nothing changed, and at most six a day in total. Test your channels with [`test-alert --verify`](#test-alert---verify--confirm-alert-delivery).
 
 ### Memory
 `docker-compose.yml` caps the container at 768 MB. Normal use is far below that; the room is for the poll, a webhook and discovery running at the same moment. If memory does run out, the kernel should stop such a run rather than the scheduler.

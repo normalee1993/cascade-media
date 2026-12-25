@@ -87,6 +87,11 @@ def _profiles():
     return _keep() if _on("KEEP_MANAGE_PROFILES") else "off"
 
 
+def _queue():
+    chosen = value("QUEUE_GUARD")
+    return chosen if chosen in schema.MODES else "off"
+
+
 def _imports():
     return "on" if _next("AUTO_IMPORT_BLOCKED", overlay.load()) == "true" else "off"  # read by the poll only
 
@@ -122,7 +127,9 @@ FEATURES = (
     {"id": "profiles", "title": "Film profiles", "page": "favorites", "mode": _profiles, "note": _both_profiles,
      "keys": ("KEEP_MODE", "KEEP_MANAGE_PROFILES", "FAVORITES_DRY_RUN", "FAVORITES_FROM_PROFILE",
               "FAVORITES_TO_PROFILE", "DRY_RUN")},
-    {"id": "imports", "title": "Stuck imports", "page": "cascade", "mode": _imports, "note": lambda: "",
+    {"id": "queue", "title": "Repeated and refused downloads", "page": "downloads", "mode": _queue, "note": lambda: "",
+     "keys": ("QUEUE_GUARD", "DRY_RUN")},
+    {"id": "imports", "title": "Stuck imports", "page": "downloads", "mode": _imports, "note": lambda: "",
      "keys": ("AUTO_IMPORT_BLOCKED",), "fresh": True},
 )
 

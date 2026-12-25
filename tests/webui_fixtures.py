@@ -56,9 +56,10 @@ Scene = collections.namedtuple("Scene", "database settings")
 SCENES = {
     "empty": Scene(None, {}),
     "demo": Scene("dry", {**_PROFILES, "DRY_RUN": "true", "TRAKT_DISCOVERY_ENABLED": "true", "FAVORITES_ENABLED": "true",
-                          "FAVORITES_DRY_RUN": "false", "KEEP_MODE": "dry-run", "TRAKT_CLIENT_ID": "demo-client"}),
+                          "FAVORITES_DRY_RUN": "false", "KEEP_MODE": "dry-run", "QUEUE_GUARD": "dry-run",
+                          "TRAKT_CLIENT_ID": "demo-client"}),
     "live": Scene("live", {**_PROFILES, "TRAKT_DISCOVERY_ENABLED": "true", "FAVORITES_ENABLED": "true",
-                           "FAVORITES_DRY_RUN": "false", "KEEP_MODE": "on", "KEEP_MANAGE_PROFILES": "true",
+                           "FAVORITES_DRY_RUN": "false", "KEEP_MODE": "on", "KEEP_MANAGE_PROFILES": "true", "QUEUE_GUARD": "on",
                            "TRAKT_CLIENT_ID": "demo-client"}),
     # Stars were on, then switched off: some titles still carry the tag.
     "off": Scene("live", {**_PROFILES, "KEEP_MODE": "off"}),
@@ -271,6 +272,8 @@ def answers():
             if name == "live":
                 code, data = page.ask("/api/keep/confirm", {"fingerprint": out[name]["/api/keep"][1]["held"]["fingerprint"]})
                 out["confirmed"] = {**out[name], "/api/keep/confirm": [code, data], "/api/keep": list(page.ask("/api/keep"))}
+                code, data = page.ask("/api/queue/resume", {})
+                out["resumed"] = {**out[name], "/api/queue/resume": [code, data], "/api/queue": list(page.ask("/api/queue"))}
     return out
 
 

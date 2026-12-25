@@ -613,7 +613,7 @@ class ConfigTest(_Isolated):
         self.assertEqual({s["nav"] for s in config["sections"]}, {g["id"] for g in config["groups"]})
         self.assertEqual(config["version"], version.VERSION)
         self.assertEqual((config["waiting"], config["restart_pending"]), ([], False))
-        self.assertEqual({f["id"] for f in config["features"]}, {"discovery", "hearts", "keep", "profiles", "imports"})
+        self.assertEqual({f["id"] for f in config["features"]}, {"discovery", "hearts", "keep", "profiles", "queue", "imports"})
         keep = next(s for s in config["sections"] if s["id"] == "favorites")
         self.assertEqual(keep["panels"], ["keep"])
         for field in (f for s in config["sections"] for f in s["fields"]):
@@ -680,7 +680,7 @@ class FeaturesTest(_Isolated):
 
     def states(self, saved=None, **running):
         for key in ("DRY_RUN", "TRAKT_DISCOVERY_ENABLED", "FAVORITES_ENABLED", "FAVORITES_DRY_RUN", "KEEP_MODE",
-                    "KEEP_MANAGE_PROFILES", "KEEP_STAR_THRESHOLD", "AUTO_IMPORT_BLOCKED"):
+                    "KEEP_MANAGE_PROFILES", "KEEP_STAR_THRESHOLD", "AUTO_IMPORT_BLOCKED", "QUEUE_GUARD"):
             os.environ.pop(key, None)
         os.environ.update(running)
         features.remember_running()
@@ -692,7 +692,7 @@ class FeaturesTest(_Isolated):
 
     def test_a_fresh_container(self):
         self.assertEqual(self.modes(), {"discovery": "off", "hearts": "off", "keep": "off", "profiles": "off",
-                                        "imports": "on"})
+                                        "queue": "off", "imports": "on"})
 
     def test_hearts_live_while_keep_is_in_dry_run(self):
         modes = self.modes(FAVORITES_ENABLED="true", FAVORITES_DRY_RUN="false", KEEP_MODE="dry-run",
@@ -712,10 +712,10 @@ class FeaturesTest(_Isolated):
 
     def test_the_general_dry_run(self):
         parts = self.states(DRY_RUN="true", TRAKT_DISCOVERY_ENABLED="true", FAVORITES_ENABLED="true",
-                            FAVORITES_DRY_RUN="false", KEEP_MODE="on")
+                            FAVORITES_DRY_RUN="false", KEEP_MODE="on", QUEUE_GUARD="on")
         self.assertEqual({name: (p["mode"], p["global"]) for name, p in parts.items()},
                          {"discovery": ("dry-run", True), "hearts": ("dry-run", True), "keep": ("dry-run", True),
-                          "profiles": ("off", False), "imports": ("dry-run", True)})
+                          "profiles": ("off", False), "queue": ("dry-run", True), "imports": ("dry-run", True)})
 
     def test_dry_run_from_the_command_line_beats_a_saved_setting(self):
         with patch.object(sys, "argv", ["scheduler.py", "--dry-run"]):
@@ -745,15 +745,17 @@ class FeaturesTest(_Isolated):
         import favorites
         import keep
         import media_automation as ma
+        import queue_guard
         for general in ("true", "false"):
             for hearts in ("true", "false", ""):
                 for chosen in schema.MODES:
                     modes = self.modes(DRY_RUN=general, FAVORITES_DRY_RUN=hearts, KEEP_MODE=chosen,
-                                       FAVORITES_ENABLED="true")
+                                       FAVORITES_ENABLED="true", QUEUE_GUARD=chosen)
                     with patch.object(ma, "DRY_RUN", general == "true"), \
                             patch.object(favorites, "FAVORITES_DRY_RUN", favorites._env_bool("FAVORITES_DRY_RUN", "true")):
                         self.assertEqual(modes["keep"], keep.mode(), (general, hearts, chosen))
                         self.assertEqual(modes["hearts"], "dry-run" if favorites.is_dry_run() else "on")
+                        self.assertEqual(modes["queue"], queue_guard.mode(ma))
 
     def test_spaces_around_a_value_make_no_difference(self):
         """The page promises "Nothing is changed", so a new process has to agree."""
@@ -777,7 +779,7 @@ class FeaturesTest(_Isolated):
         parts = self.states(DRY_RUN="true", AUTO_IMPORT_BLOCKED="true", **live)
         self.assertEqual({name: (p["mode"], p["global"]) for name, p in parts.items()},
                          {"discovery": ("on", False), "hearts": ("dry-run", True), "keep": ("dry-run", True),
-                          "profiles": ("off", False), "imports": ("off", False)})
+                          "profiles": ("off", False), "queue": ("off", False), "imports": ("off", False)})
         self.assertEqual(features.waiting_keys(), ["DRY_RUN"])
         with patch.object(sys, "argv", ["scheduler.py", "--dry-run"]):
             self.assertEqual(self.modes(DRY_RUN="true", **live)["discovery"], "dry-run")

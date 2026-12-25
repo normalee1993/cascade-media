@@ -130,10 +130,10 @@ class WhoMayCall(PageCase):
         for path in server.POST_ROUTES:
             self.assertEqual(self.page.ask(path, {})[0], 200, path)
         self.assertEqual(self.called, [*server.GET_ROUTES, *server.POST_ROUTES])
-        self.assertLessEqual({"/api/config", "/api/overview", "/api/trakt", "/api/keep", "/api/lookup/people",
-                              "/api/lookup/profiles"}, set(server.GET_ROUTES))
+        self.assertLessEqual({"/api/config", "/api/overview", "/api/trakt", "/api/keep", "/api/queue",
+                              "/api/lookup/people", "/api/lookup/profiles"}, set(server.GET_ROUTES))
         self.assertLessEqual({"/api/config", "/api/validate", "/api/restart", "/api/trakt/connect",
-                              "/api/trakt/cancel", "/api/keep/confirm"}, set(server.POST_ROUTES))
+                              "/api/trakt/cancel", "/api/keep/confirm", "/api/queue/resume"}, set(server.POST_ROUTES))
 
     def test_nothing_without_the_password(self):
         reads = [*server.STATIC_FILES, *server.GET_ROUTES, "/api/nothing-here"]
@@ -269,8 +269,8 @@ class WhatIsLoaded(unittest.TestCase):
                 self.assertTrue(path.startswith("/api/"), path)
         # A call to Trakt, Jellyfin or Radarr is a POST, so that no other website can start it. The names are
         # the exception; what they answer is kept for a minute.
-        self.assertEqual({"/api/overview", "/api/trakt", "/api/keep", "/api/shows/examples", "/api/lookup/people",
-                          "/api/lookup/profiles"},
+        self.assertEqual({"/api/overview", "/api/trakt", "/api/keep", "/api/shows/examples", "/api/queue",
+                          "/api/lookup/people", "/api/lookup/profiles"},
                          {path for module in panels.MODULES for path in module.GET})
 
 
@@ -314,8 +314,12 @@ class EmptyDatabase(PageCase):
         self.assertEqual(overview["problems"], [])
         counts = self.get(page, "/api/keep")["counts"]
         self.assertEqual(set(counts.values()), {0})
-        code, data = page.ask("/api/keep/confirm", {})
-        self.assertLess(code, 500, data)
+        for path in ("/api/keep/confirm", "/api/queue/resume"):
+            code, data = page.ask(path, {})
+            self.assertLess(code, 500, data)
+        queue = self.get(page, "/api/queue")
+        self.assertEqual((queue["stopped"], queue["removed"], queue["waiting"], queue["would_remove"], queue["saved"]),
+                         (None, [], [], [], {"count": 0, "bytes": 0}))
 
     def test_no_file(self):
         self.check(self.enter(container(self.folder())))
@@ -324,13 +328,14 @@ class EmptyDatabase(PageCase):
         folder = self.folder()
         with contextlib.closing(sqlite3.connect(demo_data.path_in(folder))) as conn:
             conn.execute("CREATE TABLE unlocked_seasons (a)")
-        self.check(self.enter(container(folder, {"KEEP_MODE": "on", "FAVORITES_DRY_RUN": "false"})))
+        self.check(self.enter(container(folder, {"KEEP_MODE": "on", "FAVORITES_DRY_RUN": "false",
+                                                 "QUEUE_GUARD": "on"})))
 
     def test_new_tables(self):
         folder = self.folder()
         with patch.dict(os.environ, {"DB_PATH": demo_data.path_in(folder)}):
             db.connect().close()
-        self.check(self.enter(container(folder, {"KEEP_MODE": "dry-run"})))
+        self.check(self.enter(container(folder, {"KEEP_MODE": "dry-run", "QUEUE_GUARD": "dry-run"})))
 
 
 # --------------------------------------------------------------------- panels
@@ -400,13 +405,14 @@ class AtAGlance(PageCase):
         self.assertIn("Sonarr", " ".join(p["text"] for p in self.problems(page)))
 
     def test_every_problem_has_words(self):
-        page = self.start(KEEP_MODE="on", FAVORITES_ENABLED="true", FAVORITES_DRY_RUN="false")
+        page = self.start(KEEP_MODE="on", FAVORITES_ENABLED="true", FAVORITES_DRY_RUN="false", QUEUE_GUARD="on")
         self.sql("DELETE FROM app_state WHERE key LIKE 'alert:%'")
         for key, where in (("service-sabnzbd", "connections"), ("discovery-silent", None), ("discovery-empty", None),
                            ("playback-loop", None), ("database", None), ("keep-held-leaving", "favorites"),
                            ("keep-held-hearts", "favorites"), ("keep-held-profiles", "favorites"),
                            ("keep-failed", "favorites"), ("keep-still-leaving:movie:1001", "favorites"),
                            ("keep-setting", "favorites"), ("seasons-switched-on", "cascade"),
+                           ("queue-guard-stopped", "downloads"), ("queue-guard-loop", "downloads"),
                            ("sabnzbd-disk-full", "connections"), ("trakt-auth", "trakt"), ("trakt-auth-ended", "trakt"),
                            ("something-of-a-later-release", None)):
             with self.subTest(key):
@@ -425,6 +431,7 @@ class AtAGlance(PageCase):
         page = self.start(KEEP_MODE="off")
         self.sql("DELETE FROM app_state WHERE key LIKE 'alert:%'")
         self.alert("keep-failed")
+        self.alert("queue-guard-stopped")
         self.assertEqual(self.problems(page), [])
         self.alert("keep-setting")  # this one is why it is off
         self.assertEqual(len(self.problems(page)), 1)
@@ -565,6 +572,72 @@ class Secrets(PageCase):
                 self.assertNotIn(secret.encode(), body, path)
 
 
+class WhatLeftTheQueue(PageCase):
+    """The panel Downloads; what the job itself does is in tests/test_queue_guard.py."""
+
+    def start(self, name, **settings):
+        self.page = self.enter(scene(name, **settings))
+        return self.get(self.page, "/api/queue")
+
+    def test_stopped(self):
+        data = self.start("live")
+        self.assertEqual((data["mode"], data["stopped"]["count"]), ("on", 5))
+        self.assertEqual(len(data["removed"]), 20)
+        self.assertEqual(data["removed"][0]["title"], demo_data.REPEATED, "the newest one first")
+        self.assertEqual(set(data["removed"][0]), {"app", "title", "release", "reason", "detail", "size", "at"})
+        self.assertNotIn(demo_data.OLD_REPEAT, everything(data))
+        self.assertEqual(data["saved"], {"count": 21, "bytes": 21 * 4_000_000_000}, "all of them, not only the last 20")
+        self.assertEqual([entry["title"] for entry in data["waiting"]], [demo_data.REFUSED])
+        hour = datetime.fromisoformat(data["waiting"][0]["until"]) - datetime.now(timezone.utc)
+        self.assertTrue(timedelta(minutes=30) < hour < timedelta(minutes=40), hour)
+        self.assertEqual([entry["title"] for entry in data["would_remove"]], [demo_data.SINCE_STOPPED],
+                         "not what an old dry run had found")
+
+    def test_only_ninety_days_are_added_up(self):
+        """Older removals can still be there, because their block was not given back."""
+        self.start("live")
+        old = (datetime.now(timezone.utc) - timedelta(days=100)).isoformat()
+        with contextlib.closing(sqlite3.connect(demo_data.path_in(self.page.folder))) as conn, conn:
+            conn.execute("UPDATE queue_guard SET removed_at = ? WHERE title = ?", (old, demo_data.OLD_REPEAT))
+        self.assertEqual(self.get(self.page, "/api/queue")["saved"]["count"], 20)
+
+    def test_let_it_go_on(self):
+        self.start("live")
+        code, data = self.page.ask("/api/queue/resume", {})
+        self.assertEqual((code, data["ok"], data["queue"]["stopped"]), (200, True, None))
+        self.assertEqual(data["queue"]["would_remove"], [])
+        code, again = self.page.ask("/api/queue/resume", {})
+        self.assertEqual((code, again["ok"]), (200, True))
+        self.assertNotEqual(again["message"], data["message"], "nothing was stopped any more")
+
+    def test_the_database_is_busy(self):
+        self.start("live")
+        with contextlib.closing(sqlite3.connect(demo_data.path_in(self.page.folder))) as conn, \
+                patch("webui.panels.queue.store.connect", lambda busy_ms: sqlite3.connect(
+                    demo_data.path_in(self.page.folder), timeout=0.05, check_same_thread=False)):
+            conn.execute("BEGIN IMMEDIATE")
+            code, data = self.page.ask("/api/queue/resume", {})
+            self.assertEqual(code, 409, data)
+        self.assertIsNotNone(self.get(self.page, "/api/queue")["stopped"])
+
+    def test_dry_run(self):
+        data = self.start("demo", DRY_RUN="false")
+        self.assertEqual((data["mode"], data["stopped"], data["removed"], data["waiting"]), ("dry-run", None, [], []))
+        self.assertEqual({entry["title"]: entry["gone"] for entry in data["would_remove"]},
+                         {demo_data.WOULD_REMOVE: True, "Example Film 2": False})
+        self.assertEqual(data["would_remove_total"], 2)
+
+    def test_the_general_dry_run_counts_at_once(self):
+        self.start("live")
+        self.page.save(DRY_RUN="true")
+        self.assertEqual(self.get(self.page, "/api/queue")["mode"], "dry-run")
+
+    def test_switched_off(self):
+        data = self.start("off")
+        self.assertEqual((data["mode"], data["stopped"], data["waiting"], data["would_remove"]), ("off", None, [], []))
+        self.assertEqual(len(data["removed"]), 20)
+
+
 # --------------------------------------------------------------------- live, dry run, off
 class Parts(PageCase):
     HEARTS = {"FAVORITES_ENABLED": "true", "FAVORITES_DRY_RUN": "false"}
@@ -575,8 +648,9 @@ class Parts(PageCase):
         return {name: part["mode"] for name, part in self.found.items()}
 
     def test_a_fresh_install(self):
-        self.assertEqual(self.modes(), {"discovery": "off", "hearts": "off", "keep": "off", "profiles": "off", "imports": "on"})
-        self.assertEqual({part["page"] for part in self.found.values()}, {"discovery", "favorites", "cascade"})
+        self.assertEqual(self.modes(), {"discovery": "off", "hearts": "off", "keep": "off", "profiles": "off",
+                                        "queue": "off", "imports": "on"})
+        self.assertEqual({part["page"] for part in self.found.values()}, {"discovery", "favorites", "downloads"})
         for part in self.found.values():
             self.assertTrue(part["title"].strip())
             self.assertIs(part["waiting"], False)
@@ -588,7 +662,7 @@ class Parts(PageCase):
 
     def test_everything_live(self):
         self.assertEqual(set(self.modes(**self.HEARTS, KEEP_MODE="on", KEEP_MANAGE_PROFILES="true",
-                                        TRAKT_DISCOVERY_ENABLED="true").values()), {"on"})
+                                        TRAKT_DISCOVERY_ENABLED="true", QUEUE_GUARD="on").values()), {"on"})
 
     def test_the_dry_run_of_the_hearts_holds_the_stars_too(self):
         for enabled, hearts in (("true", "dry-run"), ("false", "off")):
@@ -603,10 +677,11 @@ class Parts(PageCase):
         self.assertEqual(self.modes(**self.HEARTS, KEEP_MODE="on")["profiles"], "off")
 
     def test_the_general_dry_run(self):
-        found = self.modes(DRY_RUN="true", **self.HEARTS, KEEP_MODE="on", TRAKT_DISCOVERY_ENABLED="true")
+        found = self.modes(DRY_RUN="true", **self.HEARTS, KEEP_MODE="on", TRAKT_DISCOVERY_ENABLED="true",
+                           QUEUE_GUARD="on")
         self.assertEqual(found, {"discovery": "dry-run", "hearts": "dry-run", "keep": "dry-run", "profiles": "off",
-                                 "imports": "dry-run"})
-        for name in ("discovery", "hearts", "imports"):
+                                 "queue": "dry-run", "imports": "dry-run"})
+        for name in ("discovery", "hearts", "queue", "imports"):
             self.assertIs(self.found[name]["global"], True, name)
         self.assertIs(self.found["profiles"]["global"], False)
 
