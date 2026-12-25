@@ -6,7 +6,7 @@ Covers two production bugs:
     (from Sonarr), not watched / downloaded-episodes-Jellyfin-can-see. A
     preview-only season with one downloaded+watched E01 must NOT read as 100%.
   * Bug 2 (watch-an-E01-unlocks-that-season): watching the preview E01 of a
-    locked season unlocks THAT season (force_e02=True), independent of the
+    locked season unlocks THAT season, independent of the
     next-season cascade.
 
 Plus the shared helper refactor (used by next-season, watched-E01, and the
@@ -17,8 +17,8 @@ Pattern notes (mirrors tests/test_boost.py):
   * Real temp SQLite via init_db() so the unlocked_seasons schema is exercised.
   * Every external seam (Sonarr /series + /episode + put/post, Jellyfin /Users,
     SABnzbd) is mocked; no network and no real sleeps.
-  * boost_season_priority is mocked in the cascade tests so the only thing under
-    test is the unlock decision + helper plumbing.
+  * What follows the unlock (season_starts.drive, force_queue.enforce) belongs to
+    the loop; here the row in season_starts says what it will do.
 """
 
 import os
@@ -33,6 +33,7 @@ from unittest.mock import patch, MagicMock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import media_automation
+import season_starts
 
 
 def _iso_days_ago(days):
@@ -87,7 +88,6 @@ class _Base(unittest.TestCase):
             patch.object(media_automation, "JELLYFIN_USER_IDS", ["user-1"]),
             patch.object(media_automation, "DRY_RUN", False),
             patch.object(media_automation, "WATCH_THRESHOLD", 0.75),
-            patch.object(media_automation, "SABNZBD_QUEUE_WAIT_SECONDS", 0),
         ]
         for p in self._cfg:
             p.start()
@@ -124,7 +124,7 @@ class _Base(unittest.TestCase):
         return fake
 
     def _run_progress(self, watched_rows, episodes, sonarr_episodes_override=None):
-        """Run check_user_progress with mocks; returns the boost mock for assertions."""
+        """Run check_user_progress with mocks; returns the mocks for PUT and POST."""
         by_title, by_tvdb, all_series = self._series_maps()
         sonarr_side = (sonarr_episodes_override
                        if sonarr_episodes_override is not None
@@ -133,11 +133,15 @@ class _Base(unittest.TestCase):
                           side_effect=self._watched_jf(watched_rows)), \
              patch.object(media_automation, "sonarr_get", side_effect=sonarr_side), \
              patch.object(media_automation, "sonarr_put") as put, \
-             patch.object(media_automation, "sonarr_post") as post, \
-             patch.object(media_automation, "boost_season_priority") as boost:
+             patch.object(media_automation, "sonarr_post") as post:
             media_automation.check_user_progress(
                 self.conn, "user-1", by_title, by_tvdb, all_series)
-        return put, post, boost
+        return put, post
+
+    def _fetching(self):
+        """{season: (priority, episode that set it off)} of the seasons the loop goes on with."""
+        return {season: (row["priority"], row["trigger_episode"])
+                for (_, season), row in season_starts.fetching(self.conn).items()}
 
 
 class Bug1AiredDenominatorTests(_Base):
@@ -149,7 +153,7 @@ class Bug1AiredDenominatorTests(_Base):
         episodes = [_sonarr_ep(400 + i, 4, i) for i in range(1, 11)]
         episodes += [_sonarr_ep(500 + i, 5, i) for i in range(1, 11)]
         watched = [_jf_watched(self.JF_SERIES_ID, self.SERIES_NAME, 4, 1)]
-        put, post, boost = self._run_progress(watched, episodes)
+        put, post = self._run_progress(watched, episodes)
 
         self.assertFalse(media_automation.is_season_unlocked(self.conn, self.SERIES_ID, 5))
         # No SeasonSearch for S05.
@@ -161,11 +165,11 @@ class Bug1AiredDenominatorTests(_Base):
         episodes = [_sonarr_ep(100 + i, 1, i) for i in range(1, 11)]
         episodes += [_sonarr_ep(200 + i, 2, i) for i in range(1, 11)]
         watched = [_jf_watched(self.JF_SERIES_ID, self.SERIES_NAME, 1, i) for i in range(1, 9)]
-        put, post, boost = self._run_progress(watched, episodes)
+        put, post = self._run_progress(watched, episodes)
 
         self.assertTrue(media_automation.is_season_unlocked(self.conn, self.SERIES_ID, 2))
-        boost.assert_any_call(self.conn, self.SERIES_ID, 2, self.SERIES_NAME,
-                              force_e02=False, session=None, stop_event=None)
+        # S01 was started, so it goes ahead of everything; S02 is only coming up.
+        self.assertEqual(self._fetching(), {1: ("force", 1), 2: ("high", None)})
 
     def test_unaired_episodes_excluded_from_denominator(self):
         # S01 has 10 episodes but only 5 have aired; 4 watched = 4/5 = 80% -> unlock.
@@ -173,7 +177,7 @@ class Bug1AiredDenominatorTests(_Base):
         episodes += [_sonarr_ep(100 + i, 1, i, aired_days_ago=None) for i in range(6, 11)]
         episodes += [_sonarr_ep(200 + i, 2, i) for i in range(1, 11)]
         watched = [_jf_watched(self.JF_SERIES_ID, self.SERIES_NAME, 1, i) for i in range(1, 5)]
-        put, post, boost = self._run_progress(watched, episodes)
+        put, post = self._run_progress(watched, episodes)
         self.assertTrue(media_automation.is_season_unlocked(self.conn, self.SERIES_ID, 2))
 
     def test_zero_aired_episodes_skips_season(self):
@@ -184,9 +188,9 @@ class Bug1AiredDenominatorTests(_Base):
         watched = [_jf_watched(self.JF_SERIES_ID, self.SERIES_NAME, 4, 1)]
         # Pre-unlock S04 so Bug-2 doesn't fire and muddy the assertion.
         media_automation.mark_season_unlocked(self.conn, self.SERIES_ID, 4, "tester")
-        put, post, boost = self._run_progress(watched, episodes)
+        put, post = self._run_progress(watched, episodes)
         self.assertFalse(media_automation.is_season_unlocked(self.conn, self.SERIES_ID, 5))
-        boost.assert_not_called()
+        self.assertEqual(self._fetching(), {})
 
     def test_sonarr_episode_list_not_a_list_skips_all_unlocks(self):
         # sonarr_get returns None (decode error) -> no fallback to JF count,
@@ -196,12 +200,12 @@ class Bug1AiredDenominatorTests(_Base):
         def sonarr_none(path, *args, **kwargs):
             return None
 
-        put, post, boost = self._run_progress(watched, [], sonarr_episodes_override=sonarr_none)
+        put, post = self._run_progress(watched, [], sonarr_episodes_override=sonarr_none)
         self.assertFalse(media_automation.is_season_unlocked(self.conn, self.SERIES_ID, 4))
         self.assertFalse(media_automation.is_season_unlocked(self.conn, self.SERIES_ID, 5))
         put.assert_not_called()
         post.assert_not_called()
-        boost.assert_not_called()
+        self.assertEqual(self._fetching(), {})
 
 
 class Bug2WatchE01UnlocksThatSeasonTests(_Base):
@@ -211,9 +215,9 @@ class Bug2WatchE01UnlocksThatSeasonTests(_Base):
         episodes = [_sonarr_ep(400 + i, 4, i) for i in range(1, 11)]
         episodes += [_sonarr_ep(500 + i, 5, i) for i in range(1, 11)]
         watched = [_jf_watched(self.JF_SERIES_ID, self.SERIES_NAME, 4, 1)]
-        put, post, boost = self._run_progress(watched, episodes)
+        put, post = self._run_progress(watched, episodes)
 
-        # S04 unlocked (helper: monitor + SeasonSearch + mark + boost force_e02).
+        # S04 unlocked (helper: claim + monitor + SeasonSearch).
         self.assertTrue(media_automation.is_season_unlocked(self.conn, self.SERIES_ID, 4))
         # SeasonSearch was posted for S04.
         s04_search = [c for c in post.call_args_list
@@ -223,9 +227,8 @@ class Bug2WatchE01UnlocksThatSeasonTests(_Base):
         # Unmonitored S04 episodes were monitored (one bulk call).
         put.assert_called_once_with(
             "/episode/monitor", {"episodeIds": list(range(401, 411)), "monitored": True}, session=None)
-        # Boosted S04 with force_e02=True.
-        boost.assert_any_call(self.conn, self.SERIES_ID, 4, self.SERIES_NAME,
-                              force_e02=True, session=None, stop_event=None)
+        # The rest of S04 goes ahead of everything.
+        self.assertEqual(self._fetching(), {4: ("force", 1)})
         # S05 stays locked (1/10 = 10%).
         self.assertFalse(media_automation.is_season_unlocked(self.conn, self.SERIES_ID, 5))
 
@@ -233,23 +236,23 @@ class Bug2WatchE01UnlocksThatSeasonTests(_Base):
         episodes = [_sonarr_ep(400 + i, 4, i) for i in range(1, 11)]
         watched = [_jf_watched(self.JF_SERIES_ID, self.SERIES_NAME, 4, 1)]
         media_automation.mark_season_unlocked(self.conn, self.SERIES_ID, 4, "tester")
-        put, post, boost = self._run_progress(watched, episodes)
-        # No new SeasonSearch / boost for S04.
+        put, post = self._run_progress(watched, episodes)
+        # No new SeasonSearch for S04.
         post.assert_not_called()
-        boost.assert_not_called()
+        self.assertEqual(self._fetching(), {})
 
     def test_combined_fam_scenario(self):
         """Watch S04E01: S04 (10 aired, locked) unlocks; S05 (locked) does NOT."""
         episodes = [_sonarr_ep(400 + i, 4, i) for i in range(1, 11)]
         episodes += [_sonarr_ep(500 + i, 5, i) for i in range(1, 11)]
         watched = [_jf_watched(self.JF_SERIES_ID, self.SERIES_NAME, 4, 1)]
-        put, post, boost = self._run_progress(watched, episodes)
+        put, post = self._run_progress(watched, episodes)
         self.assertTrue(media_automation.is_season_unlocked(self.conn, self.SERIES_ID, 4))
         self.assertFalse(media_automation.is_season_unlocked(self.conn, self.SERIES_ID, 5))
 
 
 class UnlockAndDownloadSeasonHelperTests(_Base):
-    """The shared helper: monitoring, posting, marking, boosting, DRY_RUN."""
+    """The shared helper: monitoring, posting, marking, DRY_RUN."""
 
     def _episodes(self):
         return [
@@ -261,12 +264,12 @@ class UnlockAndDownloadSeasonHelperTests(_Base):
 
     def test_monitors_only_unmonitored_episodes(self):
         eps = self._episodes()
-        with patch.object(media_automation, "sonarr_put") as put, \
-             patch.object(media_automation, "sonarr_post") as post, \
-             patch.object(media_automation, "boost_season_priority") as boost:
+        with patch.object(media_automation, "sonarr_get", side_effect=self._sonarr_episodes(eps)), \
+             patch.object(media_automation, "sonarr_put") as put, \
+             patch.object(media_automation, "sonarr_post") as post:
             result = media_automation.unlock_and_download_season(
                 self.conn, self.SERIES_ID, 4, self.SERIES_NAME,
-                "tester", eps, force_e02=True)
+                "tester", eps, "force", trigger_episode=1)
 
         self.assertTrue(result)
         # Only the two unmonitored S04 episodes were sent, in one call.
@@ -275,41 +278,37 @@ class UnlockAndDownloadSeasonHelperTests(_Base):
         # The season itself, then one SeasonSearch for S04.
         self.assertEqual([c.args[0] for c in post.call_args_list], ["/seasonpass", "/command"])
         self.assertEqual(post.call_args.args[1]["seasonNumber"], 4)
-        # Marked unlocked + boosted with force_e02 propagated.
+        # Marked unlocked + handed to the loop with its priority.
         self.assertTrue(media_automation.is_season_unlocked(self.conn, self.SERIES_ID, 4))
-        boost.assert_called_once_with(self.conn, self.SERIES_ID, 4, self.SERIES_NAME,
-                                      force_e02=True, session=None, stop_event=None)
+        self.assertEqual(self._fetching(), {4: ("force", 1)})
 
     def test_no_episodes_for_season_returns_false(self):
         eps = [_sonarr_ep(99, 5, 1)]  # nothing for S04
         with patch.object(media_automation, "sonarr_put") as put, \
-             patch.object(media_automation, "sonarr_post") as post, \
-             patch.object(media_automation, "boost_season_priority") as boost:
+             patch.object(media_automation, "sonarr_post") as post:
             result = media_automation.unlock_and_download_season(
                 self.conn, self.SERIES_ID, 4, self.SERIES_NAME,
-                "tester", eps, force_e02=False)
+                "tester", eps, "high")
         self.assertFalse(result)
         put.assert_not_called()
         post.assert_not_called()
-        boost.assert_not_called()
+        self.assertEqual(self._fetching(), {})
         self.assertFalse(media_automation.is_season_unlocked(self.conn, self.SERIES_ID, 4))
 
     def test_dry_run_makes_no_writes_or_posts(self):
         eps = self._episodes()
         with patch.object(media_automation, "DRY_RUN", True), \
              patch.object(media_automation, "sonarr_put") as put, \
-             patch.object(media_automation, "sonarr_post") as post, \
-             patch.object(media_automation, "boost_season_priority") as boost:
+             patch.object(media_automation, "sonarr_post") as post:
             media_automation.unlock_and_download_season(
                 self.conn, self.SERIES_ID, 4, self.SERIES_NAME,
-                "tester", eps, force_e02=False)
+                "tester", eps, "high")
         put.assert_not_called()
         post.assert_not_called()
         # A dry run must leave no state behind (S38): recording the unlock would
-        # make the real run skip this season forever. Boost still runs (it
-        # honors DRY_RUN itself and only logs).
+        # make the real run skip this season forever.
         self.assertFalse(media_automation.is_season_unlocked(self.conn, self.SERIES_ID, 4))
-        boost.assert_called_once()
+        self.assertEqual(self._fetching(), {})
 
 
 class CheckActivePlaybackRegressionTests(_Base):
@@ -345,8 +344,7 @@ class CheckActivePlaybackRegressionTests(_Base):
         with patch.object(media_automation, "sonarr_get", side_effect=sonarr_get), \
              patch.object(media_automation, "jellyfin_get", side_effect=jellyfin_get), \
              patch.object(media_automation, "sonarr_put") as put, \
-             patch.object(media_automation, "sonarr_post") as post, \
-             patch.object(media_automation, "boost_season_priority") as boost:
+             patch.object(media_automation, "sonarr_post") as post:
             media_automation.check_active_playback(self.conn)
 
         self.assertTrue(media_automation.is_season_unlocked(self.conn, self.SERIES_ID, 4))
@@ -354,9 +352,7 @@ class CheckActivePlaybackRegressionTests(_Base):
             "/episode/monitor", {"episodeIds": list(range(401, 411)), "monitored": True}, session=None)
         self.assertEqual([c.args[0] for c in post.call_args_list], ["/seasonpass", "/command"])
         self.assertEqual(post.call_args.args[1]["seasonNumber"], 4)
-        # force_e02=True preserved for the playback path.
-        boost.assert_called_once_with(self.conn, self.SERIES_ID, 4, self.SERIES_NAME,
-                                      force_e02=True, session=None, stop_event=None)
+        self.assertEqual(self._fetching(), {4: ("force", 1)})
 
 
 if __name__ == "__main__":

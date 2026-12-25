@@ -4,29 +4,70 @@ Stop managing your media server manually. This system keeps your library stocked
 
 **It discovers content for you.** Connects to Trakt to pull in trending, popular, and personalised recommendations for both TV shows and movies, then requests them through Seerr without any intervention. A multi-stage filter pipeline (rating, votes, year, genre, show status, episode count) ensures only quality content makes it through — and high-rated classics on your watchlist won't get silently dropped just because they're older or finished airing.
 
-**It downloads only what you'll actually watch.** For TV shows, only the requested season is fully downloaded — every other season gets just Episode 1 as a preview. As people watch, the next season downloads automatically in the background. Start playing a preview episode and E02 jumps to Force priority in SABnzbd so it's ready before E01 is done. For movies, Seerr handles the full download as usual — discovery just removes the need to go looking for them yourself.
+**It downloads only what you'll actually watch.** For TV shows, only the requested season is downloaded, or just its first few episodes if you choose that. Every other season gets Episode 1 as a preview. As people watch, the rest follows in the background: press Play and the missing episodes of that season move to the top of the SABnzbd queue. For movies, Seerr handles the full download as usual — discovery just removes the need to go looking for them yourself.
 
 ## How It Works
 
 ### When someone requests a show in Seerr
 
 1. Seerr tells Sonarr to add the series (Sonarr monitors ALL episodes by default)
-2. This script intercepts the Sonarr webhook and immediately fixes the monitoring:
-   - **Requested season(s)**: All episodes downloaded
-   - **Every other season**: Only Episode 1 downloaded (as a preview)
+2. This script intercepts the Sonarr webhook and immediately fixes the monitoring. How much is downloaded depends on `NEW_SHOW_FIRST_EPISODES`:
+
+   | | `0` (default) | A number, for example `2` |
+   |---|---|---|
+   | **Requested season(s)** | All episodes | The first 2, plus the last one with `NEW_SHOW_LAST_EPISODE=true` |
+   | **Every other season** | Episode 1 (as a preview) | Episode 1, or nothing with `NEW_SHOW_PREVIEWS=false` |
 3. Unwanted downloads already queued in SABnzbd are automatically cancelled
+
+### New shows that start small
+
+*(v1.16.0+)* Off by default. Many seasons are downloaded and never opened. With `NEW_SHOW_FIRST_EPISODES` above 0, every new show starts with a few episodes, also one that somebody asked for by hand, and the rest of a season comes when somebody presses Play.
+
+The page **New shows and seasons** of the [Web GUI](#web-gui) shows in one sentence what your choice means, and has two buttons that fill it in. For a show with 3 seasons of 8 episodes:
+
+| Button | Starts with | Episodes |
+|---|---|---|
+| **First 2 episodes** | Episodes 1 and 2 of season 1, episode 1 of seasons 2 and 3 | 4 of 24 |
+| **First 4 and the last one** | Episodes 1 to 4 and 8 of season 1, episode 1 of seasons 2 and 3 | 7 of 24 |
+
+**What fetches the rest** (`NEW_SHOW_REST_TRIGGER`), always for that one season and by any user in `JELLYFIN_USER_IDS`:
+
+- `play` (default): any episode is started, even for a few seconds. A play too short for the check every 45 seconds is found in Jellyfin's activity log at the next poll.
+- `last-start`: the last of the first episodes is started. A season that has only its preview is fetched when the preview is started.
+- `watched`: one episode is finished. This is noticed at the next poll.
+
+Switching the season on in Sonarr, or asking for it again in Seerr, also fetches all of it, at the first poll once the show has been set up for 10 minutes.
+
+**Good to know**
+
+- **Shows that are set up already stay as they are.** A change of the number counts from the next new show on, without a restart.
+- **A short season that is over** and has no more episodes than your choice is simply complete.
+- **A running season:** first episodes that are announced later are added by themselves. After the first Play, new episodes arrive as they air.
+- **A new season** of a show that started small gets a preview of episode 1 instead of arriving whole (nothing with `NEW_SHOW_PREVIEWS=false`).
+- **While a season waits, an episode you delete is not fetched again.**
+- **Plays from before the show was set up don't count,** not even for the 75% rule below. Neither does what you mark as watched in one go: three or more shows, or two or more seasons of such a show, within two minutes. Press Play to open a season. With the trigger `watched`, an episode you start within two minutes of marking others counts as marked too.
+- **If nobody had the first episodes,** they are searched again after 3, 12 and 24 hours and then daily, for a week. A season so short that it was fetched whole is searched only once.
+- **If more than 3 shows have waiting seasons switched on in Sonarr at once,** that looks like an accident: nothing is fetched and you get one [alert](#alerts).
+- The command [`list`](#list-all-processed-series) shows which seasons wait and which are being fetched.
 
 ### As people watch
 
-The script polls Jellyfin every 15 minutes and checks watch progress for each configured user. When someone watches **75% or more** of a season's aired episodes, the next season is automatically unlocked (all episodes monitored + search triggered). Watching the preview (Episode 1) of a locked season unlocks that season. Downloads for the new season are set to **High priority** in SABnzbd.
+The script polls Jellyfin every 15 minutes and checks watch progress for each configured user. When someone watches **75% or more** of a season's aired episodes, the next season is automatically unlocked (all episodes monitored + search triggered), with **High priority** in SABnzbd. As soon as somebody presses Play in it, what is still missing gets the priority of `NEW_SHOW_REST_PRIORITY`, if that is higher (not with the trigger `watched`). Having watched the preview (Episode 1) of a locked season fetches the whole of that season, like starting it does.
 
 ### When someone starts playing a preview episode
 
-Every 45 seconds, the script checks Jellyfin's active sessions. If a user starts playing **Episode 1** of a season that only has the preview downloaded, the full season is automatically unlocked and searched. Downloads are prioritized in SABnzbd: **E02 gets Force priority** (downloads immediately so it's ready when E01 finishes) and **E03+ get High priority**.
+Every 45 seconds, the script checks Jellyfin's active sessions. If a user starts **Episode 1** of a season that only has the preview, or an episode of a season that [started small](#new-shows-that-start-small), the rest of that season is switched on and searched at once.
+
+Its downloads get the priority `NEW_SHOW_REST_PRIORITY`, for older shows too:
+
+- `force` (default): they go to the top of the SABnzbd queue in the order they will be watched. Start episode 5 of 8 and you get 6, 7, 8, then the earlier ones that are missing. If two people start two shows, their episodes take turns. **Force also downloads while SABnzbd is paused or over its quota.** To stop one of these downloads, pause that download itself; a lower priority set by hand does not last. While SABnzbd stands still because its disk is full, nothing new is forced and you get one alert.
+- `high` or `normal`: the downloads are only raised to that priority and never put in order. SABnzbd's pause and quota apply.
+
+What does not arrive is looked for again, less and less often, for 7 days.
 
 ### "All seasons" requests
 
-If someone requests every season of a show, the script treats it as: **Season 1 full + Episode 1 of the rest**. This prevents downloading 15 seasons of a show nobody has started watching yet.
+If someone requests every season of a show, the script treats it as a request for **Season 1**, with Episode 1 of the rest. This prevents downloading 15 seasons of a show nobody has started watching yet.
 
 ### In-progress weekly priority boost
 
@@ -339,7 +380,7 @@ Click **Test** — a 200 means the secret matches; 401 means it doesn't. (If you
 
 In Jellyseerr (or Overseerr), go to **Settings > Services > Sonarr**, edit each Sonarr server entry (pencil icon), and **uncheck "Enable Automatic Search"**. Save. Repeat for every Sonarr server you have configured (e.g. a 4K-only instance).
 
-**Why:** the cascade only works correctly if cascade-media controls when searches fire. With "Enable Automatic Search" on, Sonarr fires its own `MissingEpisodeSearch` the instant Seerr creates a multi-season series and grabs every episode of every season before cascade-media's monitoring can take effect. With it off, Seerr tells Sonarr to skip that search, and cascade-media's explicit `SeasonSearch` (target season) and `EpisodeSearch` (preview E01s) at ~T+17 seconds are the only searches that run.
+**Why:** the cascade only works correctly if cascade-media controls when searches fire. With "Enable Automatic Search" on, Sonarr fires its own `MissingEpisodeSearch` the instant Seerr creates a multi-season series and grabs every episode of every season before cascade-media's monitoring can take effect. With it off, Seerr tells Sonarr to skip that search, and cascade-media's own searches (the requested season or its first episodes, and the previews) at ~T+17 seconds are the only searches that run.
 
 **Cost:** ~15 seconds of extra delay between Seerr "Request" and the first NZB grab. Movies (Radarr) are unaffected.
 
@@ -394,7 +435,7 @@ Then open `http://<server-ip>:9292` and log in with any username and that passwo
 | | Networks and streaming | The rules that need a TMDB key |
 | | AI model | The Gemini key and the model |
 | | Taste | The taste profile, and whose Trakt account this is |
-| What stays and downloads | New shows and seasons | When a season unlocks, the priority boost, stuck imports |
+| What stays and downloads | New shows and seasons | How a new show starts, when a season unlocks, the priority boost, stuck imports |
 | | Keeping titles | Hearts, stars and film profiles, and what they decided |
 | System | Connections | Addresses and keys of the other services |
 | | Trakt account | Is Trakt connected? Connect it here |
@@ -467,7 +508,7 @@ All configuration is done via the `.env` file (see `.env.example` for a template
 | `JELLYFIN_USER_IDS` | | Comma-separated Jellyfin user IDs to monitor for watch progress |
 | `WATCH_THRESHOLD` | `0.75` | How much of a season must be watched before the next unlocks (0.75 = 75%) |
 | `RUN_INTERVAL_MINUTES` | `15` | How often the polling loop runs (in minutes) |
-| `NEW_SERIES_LOOKBACK_HOURS` | `48` | How far back to look for newly added series |
+| `NEW_SERIES_LOOKBACK_HOURS` | `48` | How far back to look for newly added series, at least. After a longer break it looks back to the last poll that worked |
 | `DRY_RUN` | `false` | Set to `true` to log what would happen without making changes: nothing is written to Sonarr, Radarr, Seerr or SABnzbd, and nothing is recorded that would change a later real run. For one command, use [`--dry-run`](#dry-run) instead |
 | `LOG_LEVEL` | `INFO` | Logging level (DEBUG, INFO, WARNING, ERROR) |
 | `RUN_CATCHUP_ON_START` | `false` | Process all existing series on container start |
@@ -528,7 +569,11 @@ All configuration is done via the `.env` file (see `.env.example` for a template
 | `AI_PROFILE` | `false` | Add a locally computed statistical taste profile to the AI prompt (see [AI-Powered Discovery](#ai-powered-discovery-gemini)) |
 | `AI_PROFILE_JELLYFIN_USER` | | Jellyfin display name or GUID whose play state feeds the profile's binge/favourite signals, and whose heart a low star takes off ([What stays](#what-stays-stars-and-hearts)). On the settings page: "Whose Trakt account this is". Unset = nobody: the profile uses Trakt + TMDB signals only |
 | `AI_PROFILE_HALF_LIFE_DAYS` | `90` | Recency half-life for the taste profile: a watch this many days ago counts half as much as one today |
-| `SABNZBD_QUEUE_WAIT_SECONDS` | `120` | How long to wait for a grabbed episode to appear in SABnzbd's queue before giving up on prioritising it |
+| `NEW_SHOW_FIRST_EPISODES` | `0` | A new show starts with this many episodes of the requested season; the rest follows when somebody starts watching it. `0` = the whole season at once. Shows that are set up already stay as they are |
+| `NEW_SHOW_LAST_EPISODE` | `false` | Also fetch the last episode of that season, as soon as it is known. Only counts while `NEW_SHOW_FIRST_EPISODES` is not `0` |
+| `NEW_SHOW_PREVIEWS` | `true` | Episode 1 of every other season as a preview. With `NEW_SHOW_FIRST_EPISODES=0` the previews always come |
+| `NEW_SHOW_REST_TRIGGER` | `play` | What fetches the rest of a season: `play` (any episode is started, even for a few seconds), `last-start` (the last of the first episodes is started) or `watched` (one episode is finished) |
+| `NEW_SHOW_REST_PRIORITY` | `force` | SABnzbd priority of the rest of a season somebody started: `normal`, `high` or `force`. Force also downloads while SABnzbd is paused or over its quota. Choose `high` if you want those brakes |
 | `SCRIPT_TIMEOUT_MINUTES` | `30` | A poll or webhook run is stopped after this many minutes |
 | `TRAKT_SCRIPT_TIMEOUT` | `300` | A discovery run is stopped after this many seconds. With AI discovery, keep it ≥ `AI_TIMEOUT_SECONDS` + 120 |
 | `ALERT_WEBHOOK_URL` | | Discord / Slack / ntfy.sh webhook that receives [alerts](#alerts) |
@@ -592,13 +637,13 @@ docker logs -f cascade-media
 ```bash
 docker exec cascade-media python /app/media_automation.py list
 ```
-Shows every series the script has processed, with Sonarr IDs and timestamps.
+Shows every series the script has processed, with Sonarr IDs and timestamps, and the seasons that wait for their first play or are being fetched.
 
 ### Reprocess a Specific Series
 ```bash
 docker exec cascade-media python /app/media_automation.py reprocess <sonarr_id>
 ```
-Clears the series from the database and reprocesses it. Use this if monitoring got set wrong or you want to re-run the logic.
+Clears the series from the database and reprocesses it. Use this if monitoring got set wrong or you want to re-run the logic. If new shows start small, episodes watched before it no longer count for the next season; without previews, switch that season on in Sonarr.
 
 **How to find the Sonarr ID:**
 1. **From the list command:** Run `docker exec cascade-media python /app/media_automation.py list` to see all processed series with their IDs
@@ -621,13 +666,13 @@ Processes a single series as if it just arrived via webhook. Queries Seerr for t
 ```bash
 docker exec cascade-media python /app/media_automation.py playback
 ```
-Checks Jellyfin for active playback sessions and unlocks/prioritizes seasons if a user is watching a preview E01.
+Checks Jellyfin once for somebody who starts an episode, and goes on with the seasons that are being fetched.
 
 ### Run Catch-up for Existing Series
 ```bash
 docker exec cascade-media python /app/media_automation.py catchup
 ```
-One-time processing for series that were already in Sonarr before this script was installed. Respects seasons that already have downloaded files.
+One-time processing for series that were already in Sonarr before this script was installed. Respects seasons that already have downloaded files. If new shows [start small](#new-shows-that-start-small), a season that has no more files than such a start waits for its first Play like a new one; nothing is searched for it.
 
 ### Dry Run
 ```bash
@@ -735,8 +780,10 @@ With a webhook or email configured (`ALERT_*`, `SMTP_*`), the container tells yo
 | The nightly search asked for nothing | Discovery is on, and three good runs in a row requested no title. Not while `DRY_RUN` is on *(v1.13.2+)* |
 | … has not answered for 3 hours | Sonarr, Radarr, Jellyfin, SABnzbd or Seerr cannot be reached or refuses the API key; you also hear when it works again *(v1.13.2+)* |
 | The playback check hangs | The loop had to be restarted twice within a day, or is switched off *(v1.13.2+)* |
+| Many seasons were switched on in Sonarr | Seasons that wait for their first play were switched on in more than 3 shows at once; nothing is fetched *(v1.16.0+)* |
+| SABnzbd has stopped: its disk is full | Somebody waits for episodes, but SABnzbd is paused and has no room *(v1.16.0+)* |
 
-The last four are remembered across restarts: one message, a reminder after three days if nothing changed, and at most six a day in total. Test your channels with [`test-alert --verify`](#test-alert---verify--confirm-alert-delivery).
+The last six are remembered across restarts: one message, a reminder after three days if nothing changed, and at most six a day in total. Test your channels with [`test-alert --verify`](#test-alert---verify--confirm-alert-delivery).
 
 ### Memory
 `docker-compose.yml` caps the container at 768 MB. Normal use is far below that; the room is for the poll, a webhook and discovery running at the same moment. If memory does run out, the kernel should stop such a run rather than the scheduler.
@@ -756,7 +803,7 @@ The scheduler handles SIGTERM and SIGINT cleanly. `docker stop cascade-media` ty
 
 ## How the Database Works
 
-The container keeps its memory in a SQLite database at `/data/media_automation.db` (persisted via Docker volume): which series are set up, which seasons are unlocked, which downloads were moved up, what discovery has looked at and requested, your Trakt sign-in, which hearts were handled, and when the background runs last worked. Every table is described in [SYSTEM_DOCUMENTATION.md](./SYSTEM_DOCUMENTATION.md#database-schema).
+The container keeps its memory in a SQLite database at `/data/media_automation.db` (persisted via Docker volume): which series are set up, which seasons are unlocked, wait for their first play or are being fetched, which downloads were moved up, what discovery has looked at and requested, your Trakt sign-in, which hearts were handled, and when the background runs last worked. Every table is described in [SYSTEM_DOCUMENTATION.md](./SYSTEM_DOCUMENTATION.md#database-schema).
 
 Entries for series that no longer exist in Sonarr (e.g. removed by a cleanup tool) are deleted automatically. You never need to edit the database by hand under normal operation.
 
@@ -814,7 +861,10 @@ cascade-media holds full-admin API keys for Sonarr, Radarr, Seerr, Jellyfin and 
 - Without `KEEP_MODE` a movie is handled once. `docker exec cascade-media python -u /app/favorites.py status` shows what was already processed; a movie upgraded earlier and moved back by hand is deliberately left alone.
 - Upgraded but still the old file: no better release was available at search time. Radarr keeps the movie monitored on the new profile and grabs one when it appears.
 
-**Want to change what season is fully monitored**
+**A new show has only a few episodes**
+- That is [how new shows start](#new-shows-that-start-small) if `NEW_SHOW_FIRST_EPISODES` is not 0. Press Play on any of them, or switch the season on in Sonarr, and the rest follows.
+
+**Want to change what season is downloaded**
 - Use the `reprocess` command after adjusting the request in Seerr.
 
 **Some episodes of an unlocked season are missing**

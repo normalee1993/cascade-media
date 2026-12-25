@@ -14,8 +14,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import alerts
 import db
+import force_queue
 import media_automation as ma
 import scheduler
+import season_starts
 from tests.test_ops import RestoreTests as _Restore
 from tests.test_service_helpers import Answer
 from tests.test_silent_stops import DiscoveryCase, TickCase
@@ -63,22 +65,25 @@ class DryRunLeavesNoMark(unittest.TestCase):
                 ma.cleanup_stale_db_entries(self.conn)
         self.assertEqual(self.counts(), [1, 0, 0])
 
-    def test_a_dry_run_boost_does_not_stop_the_real_one(self):
+    def test_a_dry_run_of_the_download_order_does_not_stop_the_real_one(self):
+        season_starts.claim(self.conn, 12, 2, "Example Show", "tester", "high")
+
         def sonarr(endpoint, session=None):
             if endpoint.startswith("/episode"):
-                return [{"id": 5, "seasonNumber": 1, "episodeNumber": 2}]
-            return {"records": [{"seriesId": 12, "episodeId": 5, "downloadId": "nzo"}]}
+                return [{"id": 5, "seasonNumber": 2, "episodeNumber": 2}]
+            return {"records": [{"id": 1, "seriesId": 12, "episodeId": 5, "downloadId": "nzo"}]}
+        queue = {"queue": {"slots": [{"nzo_id": "nzo", "priority": "Normal"}]}}
         with patch.object(ma, "sonarr_get", side_effect=sonarr), \
-             patch.object(ma, "sabnzbd_get_queue", return_value=[{"nzo_id": "nzo", "priority": "Normal"}]), \
+             patch.object(ma, "sabnzbd_api", return_value=queue), \
              patch.object(ma, "sabnzbd_set_priority", return_value=True) as put:
+            before = list(self.conn.iterdump())
             with patch.object(ma, "DRY_RUN", True):
-                ma.boost_season_priority(self.conn, 12, 1, "Example Show")
+                force_queue.enforce(self.conn, ma)
             put.assert_not_called()
-            self.assertFalse(ma.is_season_boosted(self.conn, 12, 1))
+            self.assertEqual(list(self.conn.iterdump()), before)
             with patch.object(ma, "DRY_RUN", False):
-                ma.boost_season_priority(self.conn, 12, 1, "Example Show")
+                force_queue.enforce(self.conn, ma)
         put.assert_called_once()
-        self.assertTrue(ma.is_season_boosted(self.conn, 12, 1))
 
 
 class DiscoveryCommands(DiscoveryCase):
@@ -281,7 +286,8 @@ class RestoreKeepsTheSignIn(_Restore):
                              [(1,), (2,)])
         for show, season in ((1, 1), (1, 2), (2, 1)):
             ma.mark_season_unlocked(conn, show, season, "tester")
-        ma.mark_season_boosted(conn, 2, 1)
+        with conn:
+            conn.execute("INSERT INTO priority_boosts VALUES (2, 1, 'x')")
         self.backup()
         with conn:                               # show 2 leaves with everything it had
             for table in ("processed_series", "unlocked_seasons", "priority_boosts"):

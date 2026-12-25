@@ -6,6 +6,42 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v1.16.0] - 2026-12-24
+
+New shows can start small: a few episodes now, the rest of the season the moment somebody presses Play, ahead of everything else in the queue. Off until you choose a number. Shows you already have stay as they are.
+
+### Added
+- **`NEW_SHOW_FIRST_EPISODES`:** a new show starts with this many episodes instead of a whole season. `0`, the default, is the whole season as before.
+- **`NEW_SHOW_LAST_EPISODE`** also fetches the last episode, **`NEW_SHOW_PREVIEWS`** switches episode 1 of the other seasons off.
+- **`NEW_SHOW_REST_TRIGGER`:** what fetches the rest. Any episode started (default), the last of the first episodes started, or one episode finished.
+- **`NEW_SHOW_REST_PRIORITY`:** `force` (default), `high` or `normal`. With `force` the episodes stand on top of SABnzbd's queue in the order they will be watched; two people's shows take turns.
+- **The page New shows and seasons** says in one sentence what your choice means for an example show, and has buttons for two good choices: the first 2 episodes, or the first 4 and the last one.
+- Episodes announced later, new seasons of a show that started small, and a season you switch on in Sonarr are looked after at every poll.
+- Two alerts: SABnzbd has stopped because its disk is full while somebody waits, and many waiting seasons were switched on in Sonarr at once.
+
+### Changed
+- **Starting a preview of an older show puts the whole rest of that season on Force,** in order. Until now that was only episode 2, and the others got High.
+- `python media_automation.py list` also shows the seasons that wait or are being fetched.
+
+### Fixed
+- **A season that could not be unlocked completely is finished later.** What failed is repeated, and missing episodes are searched again for 7 days. A release that Sonarr held back because SABnzbd was away is handed over when SABnzbd is back.
+- **Downloads that take longer than two minutes to show up in SABnzbd get their priority too,** and the playback check no longer stands still while it waits for them.
+- **A show added while the container was off for more than two days is set up.**
+- **A list of shows marked as watched no longer fetches a season of each.** Three or more shows within two minutes don't count as plays, neither for episode 1 nor for the 75% rule.
+- **A show that Sonarr first lists with specials only is set up when its first season appears.**
+- A file that holds two episodes counts as two when the 75% are worked out.
+- Catch-up also switches on the season itself, so episodes announced later arrive.
+
+### Removed
+- `SABNZBD_QUEUE_WAIT_SECONDS`. Nothing waits any more. A value left in `.env` does no harm.
+
+### Upgrade notes
+- **Force also downloads while SABnzbd is paused or over its quota.** If you use those as brakes, set `NEW_SHOW_REST_PRIORITY=high`. This also counts if you leave `NEW_SHOW_FIRST_EPISODES` at 0.
+- Going back to v1.15.0 is safe for seasons that wait: it unlocks them on episode 1. A season that is just being fetched is not continued there.
+
+### Notes
+- SemVer: MINOR. Five new settings, one removed, one new table. 1636 unit tests.
+
 ## [v1.15.0] - 2026-12-24
 
 The settings page is rebuilt. It is sorted by what you want to do, works on a phone, and always says which part is live, which one only lists what it would do, and which one is off. No setting is new, and your saved settings stay as they are.
@@ -560,6 +596,7 @@ Initial public release.
 - **Docker image** published to GHCR (`ghcr.io/normalee1993/cascade-media`).
 - **Unraid Community Applications template** in `templates/cascade-media.xml`.
 
+[v1.16.0]: https://github.com/normalee1993/cascade-media/releases/tag/v1.16.0
 [v1.15.0]: https://github.com/normalee1993/cascade-media/releases/tag/v1.15.0
 [v1.14.0]: https://github.com/normalee1993/cascade-media/releases/tag/v1.14.0
 [v1.13.4]: https://github.com/normalee1993/cascade-media/releases/tag/v1.13.4

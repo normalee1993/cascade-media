@@ -720,6 +720,33 @@ const tests = {
     check("nothing was sent", posts(b).length === 0);
   },
 
+  async "two ways to start small"() {
+    const b = await open(server("empty"));
+    await go(b, "cascade");
+    const text = FIXTURES.empty["/api/shows/examples"][1].text, says = (key) => seen(b).includes(text[key]);
+    check("the example of today", says("0-0-1"));
+    await b.press(b.button(/^first 2/i, main(b)));
+    check("two episodes: the field and the sentence", control(b, "NEW_SHOW_FIRST_EPISODES").value === "2" && says("2-0-1"));
+    await b.press(b.button(/^first 4/i, main(b)));
+    check("four and the last one", control(b, "NEW_SHOW_FIRST_EPISODES").value === "4" && says("4-1-1"));
+    check("the button is marked", b.button(/^first 4/i, main(b)).getAttribute("aria-pressed") === "true"
+      && b.button(/^first 2/i, main(b)).getAttribute("aria-pressed") === "false");
+    await b.type(control(b, "NEW_SHOW_FIRST_EPISODES"), "3");
+    check("typing moves the sentence", says("3-1-1"));
+    await b.type(control(b, "NEW_SHOW_FIRST_EPISODES"), "x");
+    check("nonsense gets an answer", seen(b).includes("Enter a whole number"));
+    await b.type(control(b, "NEW_SHOW_FIRST_EPISODES"), "4");
+    check("nothing was sent", posts(b).length === 0);
+    const [sent] = await save(b);
+    check("only what is new is sent", sent && JSON.stringify(sent.set) === JSON.stringify({ NEW_SHOW_FIRST_EPISODES: "4", NEW_SHOW_LAST_EPISODE: "true" }), JSON.stringify(sent));
+    const again = await open(server("empty"));
+    await go(again, "cascade");
+    await again.type(control(again, "NEW_SHOW_FIRST_EPISODES"), "3");
+    check("typed", seen(again).includes(text["3-0-1"]), seen(again));
+    await again.press(again.$("#btn-discard"));
+    check("Discard takes the sentence back too", seen(again).includes(text["0-0-1"]) && !seen(again).includes(text["3-0-1"]), seen(again));
+  },
+
   async "taking changes back"() {
     const errors = { RUN_INTERVAL_MINUTES: "Must be at least 1." };
     const b = await open(server("empty", { "POST /api/config": () => [400, { errors }] }));

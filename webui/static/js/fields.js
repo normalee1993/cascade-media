@@ -307,6 +307,15 @@
     if (focus) rows.get(key).focus.focus({ preventScroll: true });
   }
 
+  /** Put values into fields, as if they had been typed. Nothing is saved. */
+  App.fill = (values) => {
+    for (const [key, value] of Object.entries(values)) {
+      App.setPending(App.field(key), value);
+      redraw(key, false);
+    }
+    App.changed();
+  };
+
   /** A new page: forget the rows of the old one. `blocks` is [[element, [fields]], ...]:
    *  an element hides while none of its fields shows. */
   App.startRows = () => { rows.clear(); watchers = []; };
