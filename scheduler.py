@@ -34,7 +34,7 @@ from security_utils import redact, safe_log
 # and the loop/error boundary. The dependency is one-directional: scheduler
 # imports media_automation, media_automation MUST NEVER import scheduler.
 import media_automation
-from webui import server as webui_server
+from webui import jobs as webui_jobs, runs as webui_runs, server as webui_server
 # The favorites job rides on the playback loop (same thread, conn and session).
 import favorites
 import keep
@@ -59,7 +59,7 @@ def get_int_env(key, default):
         return default
 
 INTERVAL_MINUTES = get_int_env("RUN_INTERVAL_MINUTES", 15)
-RUN_CATCHUP_ON_START = os.getenv("RUN_CATCHUP_ON_START", "false").lower() == "true"
+RUN_CATCHUP_ON_START = os.getenv("RUN_CATCHUP_ON_START", "false").strip().lower() == "true"
 WEBHOOK_PORT = get_int_env("WEBHOOK_PORT", 9191)
 SCRIPT_TIMEOUT = get_int_env("SCRIPT_TIMEOUT_MINUTES", 30) * 60
 PLAYBACK_CHECK_INTERVAL = get_int_env("PLAYBACK_CHECK_INTERVAL", 45)
@@ -68,7 +68,7 @@ PLAYBACK_CHECK_INTERVAL = get_int_env("PLAYBACK_CHECK_INTERVAL", 45)
 # hard-timeout no longer applies.)
 
 # Trakt discovery
-TRAKT_DISCOVERY_ENABLED = os.getenv("TRAKT_DISCOVERY_ENABLED", "false").lower() == "true"
+TRAKT_DISCOVERY_ENABLED = os.getenv("TRAKT_DISCOVERY_ENABLED", "false").strip().lower() == "true"
 TRAKT_DISCOVERY_TIME = os.getenv("TRAKT_DISCOVERY_TIME", "00:00")  # HH:MM local time
 TRAKT_DISCOVERY_TZ_NAME = os.getenv("TRAKT_DISCOVERY_TZ", "UTC")
 try:
@@ -199,6 +199,7 @@ def run_poll_script(args=None):
         log.info("Poll script already running, skipping")
         return False
 
+    began, ok, problem = time.monotonic(), False, "It could not be started."
     try:
         cmd = [sys.executable, "/app/media_automation.py"]
         if args:
@@ -206,10 +207,13 @@ def run_poll_script(args=None):
         log.info(f"Running: {' '.join(cmd)}")
         result = _run_tracked(cmd, timeout=SCRIPT_TIMEOUT)
         if result.returncode != 0:
+            problem = f"It ended with an error (code {result.returncode})."
             log.error(f"Script exited with code {result.returncode}")
             return False
+        ok, problem = True, ""
         return True
     except subprocess.TimeoutExpired:
+        problem = "It took too long and was stopped."
         log.error(f"Script timed out after {SCRIPT_TIMEOUT}s")
         return False
     except Exception as e:
@@ -217,6 +221,8 @@ def run_poll_script(args=None):
         return False
     finally:
         poll_lock.release()
+        if not args:  # for the settings page
+            webui_runs.note("poll", ok, time.monotonic() - began, problem)
 
 
 def run_housekeeping():
@@ -972,6 +978,11 @@ def _handle_shutdown_signal(signum, frame):
         # best-effort copy; tuple() over a set is a single C-level op and the set is
         # only mutated under the lock, so this is safe enough for a one-shot signal.
         children = list(tuple(_live_children))
+    # Jobs of the settings page, asked for without their lock for the same reason.
+    try:
+        children += webui_jobs.live_children()
+    except RuntimeError:  # the list changed at this very moment
+        pass
     for proc in children:
         try:
             proc.terminate()

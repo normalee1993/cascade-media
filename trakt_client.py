@@ -36,7 +36,7 @@ REDIRECT_URI = "urn:ietf:wg:oauth:2.0:oob"  # still required by Trakt for a rene
 USER_AGENT = f"cascade-media/{VERSION}"
 APPS_PAGE = "https://developer.trakt.tv/apps"
 
-RECONNECT = ("press Reconnect on the settings page of Cascade Media, under Trakt discovery. Without that page, run:\n"
+RECONNECT = ("press Reconnect on the settings page of Cascade Media, under Trakt account. Without that page, run:\n"
              "  docker exec cascade-media python -u /app/trakt_discovery.py auth")
 CONNECT = RECONNECT.replace("Reconnect", "Connect Trakt")  # the button of a page without a sign-in
 

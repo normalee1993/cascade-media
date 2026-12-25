@@ -23,7 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import db
 import trakt_discovery
-from webui import overlay, schema, server
+from webui import features, overlay, schema, server
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OPS = os.path.join(ROOT, "ops.py")
@@ -396,6 +396,13 @@ class VerifyTests(OpsCase):
         self.assertNotIn("invented", done.stdout)
         self.assertNotIn("TRAKT_MIN_RATING", done.stdout)
 
+    def test_a_part_that_changed_its_mode_is_shown_with_both_values(self):
+        self.live()
+        self.settings(KEEP_MODE="dry-run")
+        self.backup()
+        self.settings(KEEP_MODE="on")
+        self.assertIn("Setting KEEP_MODE differs: 'dry-run' before, 'on' now", self.ops("verify", code=1))
+
     def test_a_damaged_database(self):
         self.live().close()
         self.backup()
@@ -446,7 +453,8 @@ class PageCase(OpsCase):
         os.environ.pop(overlay._BASE_ENV, None)
         overlay._base.clear()
         self.addCleanup(overlay._base.clear)
-        server._restart_pending[0] = False
+        features.remember_running()
+        self.addCleanup(features._running.clear)
         for p in (patch.object(server.time, "sleep"), patch.object(server, "_trigger_restart")):
             p.start()
             self.addCleanup(p.stop)
@@ -735,6 +743,12 @@ class RestartTests(PageCase):
     def test_a_refused_restart_is_a_failure(self):
         self.health(200)
         self.ops("restart", code=None, WEBUI_PASSWORD="other")
+        server._trigger_restart.assert_not_called()
+
+    def test_a_job_that_is_still_running_is_named(self):
+        self.health(200)
+        with patch.object(server.jobs, "running", return_value=["Example job"]):
+            self.assertIn("Wait for this first: Example job.", self.ops("restart", code=None))
         server._trigger_restart.assert_not_called()
 
 

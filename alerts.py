@@ -443,7 +443,7 @@ def _check_discovery(conn, now):
         notify(conn, "discovery-silent", f"No new titles since {_when(start, '%Y-%m-%d')}",
                f"The nightly search has not finished since {_when(start)}. Nothing new is requested "
                f"until this is fixed.\nReason: {_last_reason(conn)}.\n"
-               "Open the settings page of Cascade Media and look at Trakt discovery. If Trakt is not "
+               "Open the settings page of Cascade Media and look at Trakt account. If Trakt is not "
                "connected there, connect it again. Otherwise press Test connections.", now=now)
     else:
         resolve(conn, "discovery-silent")
@@ -456,7 +456,7 @@ def _check_discovery(conn, now):
                f"The last {EMPTY_RUNS} nightly searches ran through, but none of them requested a title. "
                "Either no title passed your rules, or Seerr turned every request down.\n"
                "Open the settings page of Cascade Media and press Test connections. If all is well there, "
-               "loosen a rule under Discovery filters or TMDB filters.", now=now)
+               "loosen a rule on one of the pages under What gets picked.", now=now)
     else:
         resolve(conn, "discovery-empty")
 

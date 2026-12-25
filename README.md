@@ -92,14 +92,14 @@ Stars are read from the connected Trakt account after every poll, so every 15 mi
 - **Stars given before you switched it on do nothing.** `python /app/keep.py old-stars` lists the titles with an old high star, so you can heart what should stay.
 - **A heart Jellyfin can't identify** (the title has no TMDB or TVDB number there) can't protect the title in Radarr or Sonarr. A title of the same name does not leave early, but if the names differ, the heart protects nothing until you identify the title in Jellyfin. `validate` names it.
 - **Renaming `FAVORITES_TAG`** while this is on writes the new tag to every title that carries the old one, also to those held back. The old tag stays on them until you delete it; only a title that is let go loses both. If you ever go back to an earlier name, delete that tag in Radarr and Sonarr first: a title that still carries it counts as tagged by hand. Give your cleanup tool the new name as well.
-- **Brakes:** more than 10 titles that would leave within a day, several hearts that vanish at once, or more than 10 profile moves in one go are held back until you confirm them, with one alert. Keeping a title is never held back.
+- **Brakes:** more than 10 titles that would leave within a day, several hearts that vanish at once, or more than 10 profile moves in one go are held back until you confirm them (**Let them go** on the page **Keeping titles**, or `keep.py confirm`), with one alert. Keeping a title is never held back.
 - **What can't be read never counts as gone.** While an account in Jellyfin can't be read, nothing is released (a wrong ID in `FAVORITES_JELLYFIN_USER_IDS` counts as such). While Radarr or Sonarr can't be read, its titles stay as they are. While Seerr or `SEERR_USER_ID` can't be read, nothing leaves early. With a typing error in `KEEP_MODE` or `KEEP_STAR_THRESHOLD` nothing changes at all, and you get an alert. `validate` names all of these.
 
 **Turning it on**
 
 1. Set up the [favorites job](#favorites-heart-a-title-to-protect-it-and-upgrade-a-movie) first; the profiles and the tag come from there. While `FAVORITES_DRY_RUN` is true, this is a dry run as well.
 2. Set "Whose Trakt account this is" (`AI_PROFILE_JELLYFIN_USER`) to your Jellyfin name. A low star takes off only this person's heart.
-3. Choose `KEEP_STAR_THRESHOLD` and set `KEEP_MODE=dry-run`. The log lists what would change, `python /app/keep.py preview` shows it at any time.
+3. Choose `KEEP_STAR_THRESHOLD` and set `KEEP_MODE=dry-run`. The log and the page **Keeping titles** of the [Web GUI](#web-gui) list what would change, `python /app/keep.py preview` shows it at any time.
 4. In Maintainerr, set `MAINTAINERR_URL` here and add the rules below. Then set `KEEP_MODE=on`.
 
 ```bash
@@ -265,7 +265,7 @@ TMDB filters run at **step 8**, after rating, votes, year, genre, and content ra
 4. Authenticate: `docker exec cascade-media python -u /app/trakt_discovery.py auth`
 5. Visit the URL displayed, enter the code
 
-With the [Web GUI](#web-gui) on, all of this works in the browser instead: enter the ID (and the secret, if there is one) on the **Trakt discovery** page, save, press **Connect Trakt**.
+With the [Web GUI](#web-gui) on, all of this works in the browser instead: enter the ID (and the secret, if there is one) on the page **System > Trakt account**, save, press **Connect Trakt**. Then switch on **Enable discovery** under **What gets picked > Picks and lists**, and restart the scheduler when the page asks for it.
 
 ### Commands
 
@@ -374,7 +374,7 @@ docker compose pull && docker compose up -d
 
 ## Web GUI
 
-Every setting in `.env.example` can be viewed and changed from a browser instead of editing `.env`.
+The settings page: every setting in `.env.example` can be viewed and changed from a browser instead of editing `.env`. It also shows what the container does right now, and what it only pretends to do.
 
 **Turn it on:** set a password in `.env` and recreate the container (the GUI can change API keys, so it never runs without one):
 
@@ -384,16 +384,48 @@ WEBUI_PASSWORD=<long random string>   # e.g. from: openssl rand -hex 16
 
 Then open `http://<server-ip>:9292` and log in with any username and that password. On Unraid the container's icon menu in the Docker tab gets a **WebUI** entry that opens it.
 
+**The pages**
+
+| Group | Page | What you find there |
+|---|---|---|
+| Overview | At a glance | The last check of your library, the last search for new titles, what is wrong right now, and every part with its state |
+| What gets picked | Picks and lists | The nightly search: on or off, when, which lists, how many requests |
+| | Rules for picks | Ratings, votes, years, languages, genres, content ratings |
+| | Networks and streaming | The rules that need a TMDB key |
+| | AI model | The Gemini key and the model |
+| | Taste | The taste profile, and whose Trakt account this is |
+| What stays and downloads | New shows and seasons | When a season unlocks, the priority boost, stuck imports |
+| | Keeping titles | Hearts, stars and film profiles, and what they decided |
+| System | Connections | Addresses and keys of the other services |
+| | Trakt account | Is Trakt connected? Connect it here |
+| | Schedule and safety | The general dry run, how often Cascade looks, the webhook secret |
+| | Alerts | Where alerts are sent |
+
+Settings you rarely need are folded away under **Advanced**. The search box finds every setting, folded or not. On a phone the menu is one list at the top, and **Test connections** and **Restart scheduler** are below the page.
+
+**Live, Dry run or Off**
+
+A page with a part that works by itself says on top what that part does:
+
+- **Live:** it changes things by itself.
+- **Dry run:** it only lists what it would do. Nothing is changed.
+- **Off:** it does nothing.
+
+This is what runs now. A saved change that waits for a restart does not count yet, and the page says so. The menu marks a page with a part in dry run, and every page shows a bar while the general `DRY_RUN` is on. A dashed border always means: this has not happened.
+
+**Keeping titles** also shows how many titles are kept and why. In dry run it lists what would happen, live it lists the last 20 decisions. Titles that are no longer in Radarr or Sonarr are not counted. When a [brake](#what-stays-stars-and-hearts) holds titles back while the part is live, you see which ones and why. **Let them go** tells you what will happen, asks once more, and then does the same as `keep.py confirm`. If something else is held back by then than the page has shown you, nothing goes and you get the new list.
+
 **How saved settings work**
 
 - Settings saved in the GUI are stored in `gui_settings.json` next to the database (inside your data folder) and **take precedence over `.env`**. Each setting shows where its current value comes from (`From .env`, `Set here`, or the default), and anything set in the GUI can be reverted to its `.env` value with one click.
-- Poll and discovery runs read settings fresh every time, so most changes apply on the next run. Settings marked **Needs restart** (service URLs/keys, schedules, the webhook secret) are read by the long-running scheduler; the GUI shows a **Restart now** button after you save one. The restart happens inside the container — no `docker compose` needed.
+- Poll and discovery runs read settings fresh every time, so most changes apply on the next run. Settings marked **Needs restart** (service URLs/keys, schedules, the webhook secret) are read by the long-running scheduler; after you save one, the GUI names it and shows a **Restart now** button. The notice goes away when you restart, or when you change the setting back. The restart happens inside the container — no `docker compose` needed.
+- People and film profiles are chosen by name. The names come from Jellyfin and Radarr, so save their address and key first; if one of them doesn't answer, the setting is a plain text field. The Jellyfin IDs are under **Show the IDs**. A name saved where only an ID works is marked "not an ID, take it out"; press it to do so. While one is in the list of people whose hearts count, no title is let go, because that person's hearts can't be read.
 - API keys and passwords are write-only: the page shows whether one is set, never its value.
-- The **Trakt discovery** page shows whether Trakt is connected. If it has never been connected, or the sign-in expired or was revoked, press **Connect Trakt**: the page shows a short code and the address to enter it at, and updates itself once you approve it. This replaces `docker exec ... trakt_discovery.py auth`, and works straight after saving the client ID — no restart.
+- **System > Trakt account** shows whether Trakt is connected. If it has never been connected, or the sign-in expired or was revoked, press **Connect Trakt** or **Reconnect Trakt**: the page shows a short code and the address to enter it at, and updates itself once you approve it. This replaces `docker exec ... trakt_discovery.py auth`, and works straight after saving the client ID — no restart.
 - **Test connections** runs the same checks as the [`validate`](#validate--check-every-integration) command against the saved settings.
 - `WEBHOOK_PORT`, `WEBUI_PORT`, `WEBUI_PASSWORD` and `DATA_DIR` are part of how the container is created (port and volume mappings), so they stay in `.env`.
 
-The GUI speaks plain HTTP, like the webhook listener: keep it on your LAN, or put it behind your reverse proxy if you want it reachable elsewhere.
+**Who can see what:** whoever has the page password can see film and show titles and the names of your Jellyfin accounts. The GUI speaks plain HTTP, like the webhook listener, so all of this and the password travel unencrypted: keep it on your LAN, or put it behind your reverse proxy if you want it reachable elsewhere.
 
 ### Unraid: icon, WebUI link and Compose Manager
 
@@ -494,7 +526,7 @@ All configuration is done via the `.env` file (see `.env.example` for a template
 | `AI_MIN_RATING` | `TRAKT_MIN_RATING` | AI-source-only rating floor (lower to admit newer titles) |
 | `AI_MIN_VOTES` | `TRAKT_MIN_VOTES` | AI-source-only vote floor (lower for brand-new titles with few Trakt votes) |
 | `AI_PROFILE` | `false` | Add a locally computed statistical taste profile to the AI prompt (see [AI-Powered Discovery](#ai-powered-discovery-gemini)) |
-| `AI_PROFILE_JELLYFIN_USER` | | Jellyfin display name or GUID whose play state feeds the profile's binge/favourite signals. Unset = Trakt + TMDB signals only |
+| `AI_PROFILE_JELLYFIN_USER` | | Jellyfin display name or GUID whose play state feeds the profile's binge/favourite signals, and whose heart a low star takes off ([What stays](#what-stays-stars-and-hearts)). On the settings page: "Whose Trakt account this is". Unset = nobody: the profile uses Trakt + TMDB signals only |
 | `AI_PROFILE_HALF_LIFE_DAYS` | `90` | Recency half-life for the taste profile: a watch this many days ago counts half as much as one today |
 | `SABNZBD_QUEUE_WAIT_SECONDS` | `120` | How long to wait for a grabbed episode to appear in SABnzbd's queue before giving up on prioritising it |
 | `SCRIPT_TIMEOUT_MINUTES` | `30` | A poll or webhook run is stopped after this many minutes |
@@ -514,7 +546,7 @@ All configuration is done via the `.env` file (see `.env.example` for a template
 | `FAVORITES_DRY_RUN` | `true` | With the job enabled, only log what it would do — no Radarr/Sonarr/SABnzbd change, no database write. Set `false` to go live. The global `DRY_RUN=true` also forces a dry run. |
 | `FAVORITES_FROM_PROFILE` | | Radarr quality profile **name** a hearted movie must be on to be upgraded. Required when the job is enabled. |
 | `FAVORITES_TO_PROFILE` | | Radarr quality profile **name** a hearted movie is moved to. Required when the job is enabled. |
-| `FAVORITES_TAG` | `favorites` | Tag written to Radarr and Sonarr (created if missing). Lowercase `a-z`, `0-9`, `-`. With `KEEP_MODE` it must not look like a Seerr request tag (`3-name`): then nothing is decided, and new hearts still write that tag, so take it off by hand afterwards. |
+| `FAVORITES_TAG` | `favorites` | Tag written to Radarr and Sonarr (created if missing). Lowercase `a-z`, `0-9`, `-`. Not `leave-early`, which lets a title go. With `KEEP_MODE` it must not look like a Seerr request tag (`3-name`): then nothing is decided, and new hearts still write that tag, so take it off by hand afterwards. |
 | `FAVORITES_TAG_SERIES` | `true` | Also tag hearted shows (and shows with a hearted season/episode) in Sonarr. `false` = movies only. |
 | `FAVORITES_SAB_PRIORITY` | `high` | SABnzbd priority for an upgraded movie's download: `low`, `normal`, `high`, `force`. `normal` leaves it alone; `high` and `force` only ever raise a job. A paused job is not touched. |
 | `FAVORITES_CHECK_INTERVAL_SECONDS` | `45` | How often to look for new hearts. Rides on the playback check, so values below `PLAYBACK_CHECK_INTERVAL` have no extra effect. |
@@ -798,7 +830,7 @@ cascade-media holds full-admin API keys for Sonarr, Radarr, Seerr, Jellyfin and 
 - "Trakt needs a new sign-in", "Token persistence failure" or "The Trakt sign-in has ended": sign in again (below). "Trakt refuses to renew the sign-in": the mail names Trakt's reason, usually a wrong client ID or secret. "The Trakt sign-in could not be renewed": nothing to do, it is tried again.
 - Check who owns the database file on the host, in the folder that is mapped to `/data` (`DATA_DIR`): `stat <data folder>/media_automation.db` — it should say uid 99, gid 100, mode 0660. If the container can't write to the DB, the new sign-in is lost *after* Trakt has already replaced the old one, locking you out until you sign in again.
 - Fix it in the server's own terminal: `chown 99:100 <data folder>/media_automation.db*` and `chmod 660 <data folder>/media_automation.db*`. This can't be done with `docker exec`: since v1.11.0 even root inside the container has no right to change file owners.
-- Sign in again (~1 min): **Reconnect Trakt** in the [Web GUI](#web-gui), or `docker exec cascade-media python -u /app/trakt_discovery.py auth`. Visit the address it shows, enter the 8-character code, approve. The new sign-in is saved automatically.
+- Sign in again (~1 min): **Reconnect Trakt** under **System > Trakt account** in the [Web GUI](#web-gui), or `docker exec cascade-media python -u /app/trakt_discovery.py auth`. Visit the address it shows, enter the 8-character code, approve. The new sign-in is saved automatically.
 - Confirm with `docker exec cascade-media python -u /app/trakt_discovery.py discover --dry-run` — should show "Loaded N watched shows / movies from Trakt history" with no readonly errors.
 
 **Got a "has not answered for 3 hours" alert** *(v1.13.2+)*

@@ -78,13 +78,14 @@ TAG_KEY = "keep:tag"                   # the names FAVORITES_TAG had, see _tag_n
 WANTED_KEY = "keep:rules-wanted"       # {"movie": time, "show": time}
 RAN_KEY = "keep:rules-ran"
 HEARTS_JOB_KEY = "keep:hearts-job"     # what the hearts job had done when we last looked
+MISSING_KEY = "keep:not-there"         # [[kind, id]] of decided titles that left Radarr or Sonarr, for the page
 
 APPS = {"movie": ("radarr", "movie", "tmdbId"), "show": ("sonarr", "series", "tvdbId")}
 OLD_KIND = {"movie": "movie", "show": "series"}  # favorite_items is older
 
 WHY = {"heart": "own heart", "heart-other": "someone's heart", "tag": "tag written by hand",
        "star": "enough stars", "low-star": "too few stars", "": "no heart or star left",
-       "released": "tag was taken off by hand"}
+       "released": "tag was taken off by hand", "undone": "the tag was taken off again"}
 
 # Per process. Only the loop thread or the command touches it.
 _state = {}
@@ -1031,6 +1032,16 @@ def _store(p, items):
             db.set_state(p.conn, CONFIRMED_KEY, p.confirmed)
 
 
+def _note_missing(p):
+    """Titles that were decided, or have a heart or a tag, and are no longer in Radarr or
+    Sonarr, so that the page does not count them. Their rows stay: a title may come back."""
+    before = {tuple(key) for key in db.get_state(p.conn, MISSING_KEY) or []}
+    known = {*p.rows, *(key[:2] for key, signal in p.signals.items() if signal["state"] in ("on", "missing"))}
+    gone = {key for key in known if (key in before if p.library.get(key[0]) is None else key[1] not in p.library[key[0]])}
+    if gone != before:
+        db.set_state(p.conn, MISSING_KEY, sorted(gone))
+
+
 # ============================================================
 # DOING IT
 # ============================================================
@@ -1433,6 +1444,7 @@ def _run_pass(p):
         _update_tags(p)
         items = _decide(p)
     p.summary["held"] = _held_names(p, items)
+    _note_missing(p)
 
     if p.dry:
         _state["shown"] = {_summary_of(item) for item in items}
@@ -1868,7 +1880,7 @@ def _undo(conn):
             _put(kind, f"/{endpoint}/editor", {"movieIds" if kind == "movie" else "seriesIds": ids, "tags": [tag_id],
                                                "applyTags": "remove"})
         with conn:  # what has not been written yet must not follow after this
-            conn.execute("UPDATE keep_titles SET applied_at = ?, held = NULL WHERE media_type = ? "
+            conn.execute("UPDATE keep_titles SET applied_at = ?, held = NULL, reason = 'undone' WHERE media_type = ? "
                          "AND verdict = 'leave_early' AND applied_at IS NULL", (db.iso(), kind))
         after = _read_library(kind) if ids else read
         left = None if after is None else sum(1 for t in after[0].values() if LEAVE_TAG in t["tags"])
@@ -1877,6 +1889,9 @@ def _undo(conn):
             print(f"{app.capitalize()}: {what}.")
             failed = 1
         else:
+            with conn:
+                conn.execute("UPDATE keep_titles SET reason = 'undone' WHERE media_type = ? "
+                             "AND verdict = 'leave_early'", (kind,))
             print(f"{app.capitalize()}: took '{LEAVE_TAG}' off {len(ids)} titles.")
     return failed
 

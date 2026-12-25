@@ -35,7 +35,7 @@ from security_utils import (clamp_retry_after, jellyfin_auth_headers, redact, re
 # LOGGING
 # ============================================================
 logging.basicConfig(
-    level=getattr(logging, os.getenv("LOG_LEVEL", "INFO"), logging.INFO),
+    level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").strip().upper(), logging.INFO),
     format="%(asctime)s %(levelname)s %(message)s",
     datefmt="%Y/%m/%d %H:%M:%S"
 )
@@ -82,9 +82,9 @@ TRAKT_PAGE_SIZE = 250
 TRAKT_MAX_PAGES = 400  # runaway guard (100,000 items)
 
 # Discovery settings
-TRAKT_DISCOVERY_ENABLED = os.getenv("TRAKT_DISCOVERY_ENABLED", "false").lower() == "true"
-TRAKT_DISCOVER_SHOWS = os.getenv("TRAKT_DISCOVER_SHOWS", "true").lower() == "true"
-TRAKT_DISCOVER_MOVIES = os.getenv("TRAKT_DISCOVER_MOVIES", "true").lower() == "true"
+TRAKT_DISCOVERY_ENABLED = os.getenv("TRAKT_DISCOVERY_ENABLED", "false").strip().lower() == "true"
+TRAKT_DISCOVER_SHOWS = os.getenv("TRAKT_DISCOVER_SHOWS", "true").strip().lower() == "true"
+TRAKT_DISCOVER_MOVIES = os.getenv("TRAKT_DISCOVER_MOVIES", "true").strip().lower() == "true"
 TRAKT_LISTS = parse_env_list("TRAKT_LISTS", "recommended,watchlist,trending,popular,anticipated")
 TRAKT_MIN_RATING = get_float_env("TRAKT_MIN_RATING", 7.0)
 TRAKT_MIN_VOTES = get_int_env("TRAKT_MIN_VOTES", 100)
@@ -97,7 +97,7 @@ TRAKT_MAX_MOVIE_REQUESTS = get_int_env("TRAKT_MAX_MOVIE_REQUESTS", 0)  # 0 = use
 TRAKT_ITEMS_PER_LIST = get_int_env("TRAKT_ITEMS_PER_LIST", 20)
 
 # Cross-list priority — process items appearing on both source and target lists first
-TRAKT_CROSS_LIST_PRIORITY = os.getenv("TRAKT_CROSS_LIST_PRIORITY", "true").lower() == "true"
+TRAKT_CROSS_LIST_PRIORITY = os.getenv("TRAKT_CROSS_LIST_PRIORITY", "true").strip().lower() == "true"
 TRAKT_CROSS_LIST_SOURCES = parse_env_list("TRAKT_CROSS_LIST_SOURCES", "recommended,watchlist")
 TRAKT_CROSS_LIST_TARGETS = parse_env_list("TRAKT_CROSS_LIST_TARGETS", "trending")
 
@@ -142,7 +142,7 @@ TMDB_PROVIDER_REGION = os.getenv("TMDB_PROVIDER_REGION", "US").strip().upper()
 TRAKT_SEERR_RECHECK_DAYS = get_int_env("TRAKT_SEERR_RECHECK_DAYS", 365)
 
 # Premium content bypass (override year + show status filters for high-rated content)
-TRAKT_PREMIUM_BYPASS_ENABLED = os.getenv("TRAKT_PREMIUM_BYPASS_ENABLED", "true").lower() == "true"
+TRAKT_PREMIUM_BYPASS_ENABLED = os.getenv("TRAKT_PREMIUM_BYPASS_ENABLED", "true").strip().lower() == "true"
 TRAKT_PREMIUM_BYPASS_MIN_RATING = get_float_env("TRAKT_PREMIUM_BYPASS_MIN_RATING", 8.0)
 TRAKT_PREMIUM_BYPASS_LISTS = parse_env_list("TRAKT_PREMIUM_BYPASS_LISTS", "recommended,watchlist")
 TRAKT_PREMIUM_BYPASS_FILTERS = parse_env_list("TRAKT_PREMIUM_BYPASS_FILTERS", "year,status")
@@ -151,7 +151,7 @@ TRAKT_PREMIUM_BYPASS_FILTERS = parse_env_list("TRAKT_PREMIUM_BYPASS_FILTERS", "y
 # The AI nominates candidates only; every existing filter still applies downstream.
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 AI_MODEL = os.getenv("AI_MODEL", "gemini-flash-latest")
-AI_WEB_SEARCH = os.getenv("AI_WEB_SEARCH", "true").lower() == "true"
+AI_WEB_SEARCH = os.getenv("AI_WEB_SEARCH", "true").strip().lower() == "true"
 AI_HISTORY_ITEMS = get_int_env("AI_HISTORY_ITEMS", 50)
 # Single attempt, no retry. Grounded Flash calls take ~10-40s; a Pro model can
 # take longer, so this is configurable. IMPORTANT: keep TRAKT_SCRIPT_TIMEOUT
@@ -173,7 +173,7 @@ AI_MIN_VOTES = get_int_env("AI_MIN_VOTES", TRAKT_MIN_VOTES)
 # stats computed locally (see taste_profile.py) and added to the prompt
 # alongside a trimmed raw history. Off by default; flip after validating
 # the rendered block in ai_taste_profile.txt via a DRY_RUN.
-AI_PROFILE = os.getenv("AI_PROFILE", "false").lower() == "true"
+AI_PROFILE = os.getenv("AI_PROFILE", "false").strip().lower() == "true"
 AI_PROFILE_HALF_LIFE_DAYS = get_int_env("AI_PROFILE_HALF_LIFE_DAYS", 90)
 if AI_PROFILE_HALF_LIFE_DAYS < 1:
     # 0 would divide by zero in the decay weight; negative inverts recency.
@@ -208,7 +208,7 @@ SABNZBD_API_KEY = os.getenv("SABNZBD_API_KEY", "")
 DB_PATH = os.getenv("DB_PATH", "/data/media_automation.db")
 
 # Dry run
-DRY_RUN = os.getenv("DRY_RUN", "false").lower() == "true"
+DRY_RUN = os.getenv("DRY_RUN", "false").strip().lower() == "true"
 
 # Alerts — fire only on token refresh failure requiring manual re-auth.
 # Two independent channels: webhook (Discord/Slack/ntfy.sh) and email (SMTP).
@@ -223,7 +223,7 @@ SMTP_HOST = os.getenv("SMTP_HOST", "")
 SMTP_PORT = get_int_env("SMTP_PORT", 587)
 SMTP_USER = os.getenv("SMTP_USER", "")
 SMTP_PASS = os.getenv("SMTP_PASS", "")
-SMTP_USE_TLS = os.getenv("SMTP_USE_TLS", "true").lower() == "true"
+SMTP_USE_TLS = (os.getenv("SMTP_USE_TLS", "").strip() or "true").lower() == "true"  # empty = on, as in alerts.py
 
 # Token cache — avoids redundant refresh checks within a single discovery cycle
 _token_cache = {}  # Keys: 'token', 'cached_at'

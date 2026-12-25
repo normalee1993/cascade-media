@@ -325,7 +325,7 @@ def cmd_backup(args):
 def _may_show(field):
     """Settings whose value is harmless on a screen; of the others (addresses,
     names, IDs) only the name is shown."""
-    return (field or {}).get("type") in ("bool", "int", "float", "select", "time")
+    return (field or {}).get("type") in ("bool", "int", "float", "select", "mode", "time")
 
 
 def lost_show_rows(saved, live):
@@ -516,9 +516,9 @@ def _uptime():
 
 def cmd_restart(args):
     before = _uptime()
-    status, _ = page("POST", "/api/restart", {})
+    status, data = page("POST", "/api/restart", {})
     if status != 202:
-        raise Problem(f"The settings page did not accept the restart (error {status})")
+        raise Problem(f"The settings page did not accept the restart: {data.get('error') or f'error {status}'}")
     print("Restart asked for, waiting for the health check ...")
     start = time.monotonic()
     fresh = False

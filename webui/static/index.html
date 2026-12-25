@@ -2,7 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#21222c">
 <title>Cascade Media</title>
 <link rel="icon" href="logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="app.css">
@@ -17,7 +18,8 @@
         <div class="brand-sub">Settings</div>
       </div>
     </div>
-    <nav id="nav" aria-label="Settings sections"></nav>
+    <nav id="nav" aria-label="Pages"></nav>
+    <div class="nav-phone"><select id="nav-select" aria-label="Page"></select></div>
     <div class="side-actions">
       <button type="button" class="btn" id="btn-test">Test connections</button>
       <button type="button" class="btn" id="btn-restart">Restart scheduler</button>
@@ -27,17 +29,27 @@
   <main class="main">
     <header class="top">
       <div>
-        <h1 id="section-title">Loading…</h1>
+        <h1 id="section-title" tabindex="-1">Loading…</h1>
         <p id="section-intro" class="intro"></p>
       </div>
       <input type="search" id="search" placeholder="Search all settings" aria-label="Search all settings" autocomplete="off">
     </header>
-    <div id="notice" class="notice" hidden></div>
+    <noscript><p class="notice err">This page needs JavaScript. Your downloads run without it.</p></noscript>
+    <div id="trouble" class="notice err" role="alert" hidden></div>
+    <div id="flash" role="status"></div>
+    <div id="notices"></div>
+    <ul id="strip" class="strip" aria-label="What is live on this page" hidden></ul>
     <div id="fields"></div>
   </main>
+
+  <footer class="foot">
+    <p>Cascade Media uses Trakt but is not endorsed or certified by Trakt</p>
+    <p><img id="tmdb-logo" src="/tmdb.svg" alt="TMDB" hidden> This product uses the TMDB API but is not endorsed or certified by TMDB.</p>
+    <p id="version"></p>
+  </footer>
 </div>
 
-<div class="savebar" id="savebar" hidden>
+<div class="savebar" id="savebar" role="region" aria-label="Unsaved changes" hidden>
   <span id="savebar-text"></span>
   <span class="savebar-actions">
     <button type="button" class="btn" id="btn-discard">Discard</button>
@@ -45,14 +57,18 @@
   </span>
 </div>
 
-<div class="modal" id="modal" hidden>
-  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title">
-    <h2 id="modal-title"></h2>
-    <div id="modal-body"></div>
-    <div class="modal-actions"><button type="button" class="btn" id="modal-close">Close</button></div>
-  </div>
-</div>
+<dialog id="dialog" aria-labelledby="dialog-title">
+  <h2 id="dialog-title"></h2>
+  <div id="dialog-body"></div>
+  <div class="actions" id="dialog-actions"></div>
+</dialog>
 
-<script src="app.js"></script>
+<script src="js/core.js"></script>
+<script src="js/fields.js"></script>
+<script src="js/page.js"></script>
+<script src="js/panels/status.js"></script>
+<script src="js/panels/trakt.js"></script>
+<script src="js/panels/keep.js"></script>
+<script src="js/main.js"></script>
 </body>
 </html>

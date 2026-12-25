@@ -34,7 +34,7 @@ from security_utils import (clamp_retry_after, jellyfin_auth_headers, redact, re
 # LOGGING (must be before config so log is available)
 # ============================================================
 logging.basicConfig(
-    level=getattr(logging, os.getenv("LOG_LEVEL", "INFO"), logging.INFO),
+    level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").strip().upper(), logging.INFO),
     format="%(asctime)s %(levelname)s %(message)s",
     datefmt="%Y/%m/%d %H:%M:%S"
 )
@@ -73,7 +73,7 @@ RADARR_API_KEY = os.getenv("RADARR_API_KEY", "")
 # Phase 3: auto-resolve "matched by ID" import blocks in Sonarr/Radarr. Master
 # toggle; default on whenever the relevant *_API_KEY is configured. Set to
 # "false" to disable even when keys are present.
-AUTO_IMPORT_BLOCKED = os.getenv("AUTO_IMPORT_BLOCKED", "true").lower() == "true"
+AUTO_IMPORT_BLOCKED = os.getenv("AUTO_IMPORT_BLOCKED", "true").strip().lower() == "true"
 
 JELLYFIN_URL = os.getenv("JELLYFIN_URL", "")
 JELLYFIN_API_KEY = os.getenv("JELLYFIN_API_KEY", "")
@@ -114,7 +114,7 @@ INPROGRESS_BOOST_WINDOW_DAYS = get_int_env("INPROGRESS_BOOST_WINDOW_DAYS", 7)
 DB_PATH = os.getenv("DB_PATH", "/data/media_automation.db")
 
 # Dry run mode
-DRY_RUN = os.getenv("DRY_RUN", "false").lower() == "true"
+DRY_RUN = os.getenv("DRY_RUN", "false").strip().lower() == "true"
 
 # ============================================================
 # API HELPERS

@@ -6,6 +6,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v1.15.0] - 2026-12-24
+
+The settings page is rebuilt. It is sorted by what you want to do, works on a phone, and always says which part is live, which one only lists what it would do, and which one is off. No setting is new, and your saved settings stay as they are.
+
+### Added
+- **At a glance,** the new first page: when your library was last checked, when the last search for new titles ran, what is wrong right now, and all parts of the container with their state.
+- **Live, Dry run or Off on every page that has such a part,** always as a word with a sign, never as a colour alone. The menu marks pages with a dry run, and a bar on every page tells you when `DRY_RUN` is on for everything.
+- **Keeping titles shows what your stars and hearts do:** how many titles are kept and why, what a dry run would change, the last 20 decisions, and what a brake holds back. **Let them go** does the same as `keep.py confirm`.
+- **Names instead of IDs:** choose people by their Jellyfin name and film profiles from Radarr's list. If the service doesn't answer, you can type as before.
+- **Phone layout:** the menu is one list at the top, and buttons are big enough for a finger. The page also works better with a keyboard and a screen reader.
+- The footer names the version and carries the notices Trakt and TMDB ask for.
+
+### Changed
+- **The pages have new names and four groups:** Overview, What gets picked, What stays and downloads, System. Trakt is now connected under **System > Trakt account**, the stars are on **Keeping titles**, the general dry run is on **Schedule and safety**, and the AI's own minimum rating and votes are under **Rules for picks**. The [README](./README.md#web-gui) lists all pages.
+- Settings you rarely need are folded away under **Advanced**. The search finds them too.
+- `KEEP_MODE` is a choice of three buttons: Off, Dry run, On.
+- The page refuses `leave-early` as `FAVORITES_TAG`, because that is the tag that lets a title go.
+- Alert mails name the new pages.
+
+### Fixed
+- **The restart notice goes away when you change a setting back,** and it names the settings that wait. It used to stay until the next restart.
+- `AUTO_IMPORT_BLOCKED` no longer asks for a restart. It never needed one.
+- Typing a setting's default value no longer counts as an unsaved change, and what you type while the page is saving is no longer lost.
+- The page could say that a restart was done while the old process was still running.
+- **`DRY_RUN` counts with a space before or after it** in `.env` or the Unraid template. `DRY_RUN="true "` used to mean off. The same goes for `AUTO_IMPORT_BLOCKED` and `TRAKT_DISCOVERY_ENABLED`.
+- **An empty switch in `.env` is shown as off, which is what it does.** `FAVORITES_DRY_RUN=` looked like a dry run while hearts were live.
+- A value in `.env` that is not in the list of choices is shown as it is. The page used to show the first choice instead.
+- A single space typed into a key field no longer deletes the saved key.
+- After **Save** the message is always in sight, and if the server's answer got lost, the page no longer claims that nothing was saved.
+
+### Notes
+- SemVer: MINOR. No new settings, no new tables. 1406 unit tests, one of them opens every page in a small stub browser.
+- **Whoever has the page password can now see film and show titles and the names of your Jellyfin accounts,** over plain HTTP. Keep the page inside your network.
+
 ## [v1.14.0] - 2026-12-24
 
 Your stars and hearts can decide which titles a cleanup tool such as Maintainerr may remove. Everything new is off until you switch it on.
@@ -526,6 +560,7 @@ Initial public release.
 - **Docker image** published to GHCR (`ghcr.io/normalee1993/cascade-media`).
 - **Unraid Community Applications template** in `templates/cascade-media.xml`.
 
+[v1.15.0]: https://github.com/normalee1993/cascade-media/releases/tag/v1.15.0
 [v1.14.0]: https://github.com/normalee1993/cascade-media/releases/tag/v1.14.0
 [v1.13.4]: https://github.com/normalee1993/cascade-media/releases/tag/v1.13.4
 [v1.13.3]: https://github.com/normalee1993/cascade-media/releases/tag/v1.13.3

@@ -35,7 +35,7 @@ def _parse(field, text):
         if "max" in field:
             number = min(number, field["max"])
         return number
-    if kind == "select":
+    if kind in ("select", "mode"):
         for choice in field["choices"]:
             if text.lower() == choice.lower():
                 return choice
