@@ -19,6 +19,7 @@ import media_automation as ma
 import queue_guard
 import settings
 import trakt_ratings
+import viewing_log
 from security_utils import redact
 
 log = logging.getLogger("housekeeping")
@@ -36,6 +37,11 @@ def _blocks(conn):
     queue_guard.release_blocks(conn, ma)
 
 
+def _viewing(conn):
+    """Trakt's history, title numbers and duplicates; nothing while nobody is recorded."""
+    return viewing_log.upkeep(conn)
+
+
 def _prune(conn):
     db.prune(conn)
 
@@ -43,6 +49,7 @@ def _prune(conn):
 STEPS = (  # (name, seconds between two runs or 0 for every time, time limit in seconds, fn(conn))
     ("stars", 0, 60, _stars),
     ("blocks", 24 * 3600, 60, _blocks),
+    ("viewing", 3600, 120, _viewing),
     ("prune", 24 * 3600, 30, _prune),
 )
 

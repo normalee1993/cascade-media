@@ -17,17 +17,19 @@
 7. [season_starts.py - New shows start small](#season_startspy---new-shows-start-small)
 8. [force_queue.py - The order in SABnzbd](#force_queuepy---the-order-in-sabnzbd)
 9. [queue_guard.py - No repeats, clean queue](#queue_guardpy---no-repeats-clean-queue)
-10. [trakt_discovery.py - Content Discovery Engine](#trakt_discoverypy---content-discovery-engine)
-11. [favorites.py - Favorites Job](#favoritespy---favorites-job)
-12. [keep.py - What stays](#keeppy---what-stays)
-13. [webui/ - Settings Web GUI](#webui---settings-web-gui)
-14. [Shared modules: settings, db, alerts, ops](#shared-modules-settings-db-alerts-ops)
-15. [Environment Variables - Complete Reference](#environment-variables---complete-reference)
-16. [Database Schema](#database-schema)
-17. [API Integrations](#api-integrations)
-18. [Execution Flows](#execution-flows)
-19. [Filter Pipeline](#filter-pipeline)
-20. [Docker and Deployment](#docker-and-deployment)
+10. [estimator.py - How long the disks last](#estimatorpy---how-long-the-disks-last)
+11. [viewing_log.py - What was played](#viewing_logpy---what-was-played)
+12. [trakt_discovery.py - Content Discovery Engine](#trakt_discoverypy---content-discovery-engine)
+13. [favorites.py - Favorites Job](#favoritespy---favorites-job)
+14. [keep.py - What stays](#keeppy---what-stays)
+15. [webui/ - Settings Web GUI](#webui---settings-web-gui)
+16. [Shared modules: settings, db, alerts, ops](#shared-modules-settings-db-alerts-ops)
+17. [Environment Variables - Complete Reference](#environment-variables---complete-reference)
+18. [Database Schema](#database-schema)
+19. [API Integrations](#api-integrations)
+20. [Execution Flows](#execution-flows)
+21. [Filter Pipeline](#filter-pipeline)
+22. [Docker and Deployment](#docker-and-deployment)
 
 ---
 
@@ -150,6 +152,7 @@ SCHEDULER (scheduler.py) orchestrates everything:
 | `force_queue.py` | The order of those downloads in SABnzbd (v1.16.0) |
 | `queue_guard.py` | Takes repeated and refused downloads out of the queues of Radarr and Sonarr (v1.17.0) |
 | `estimator.py` | What the weekly numbers mean for the disks (v1.18.0). Informs only |
+| `viewing_log.py` | What the chosen people watched, and for how long (v1.19.0) |
 | `trakt_discovery.py` | Content discovery - Trakt + TMDB + Seerr with 13-stage filter + AI (Gemini) source, `validate`, `test-alert` |
 | `taste_profile.py` | Statistical taste profile for AI discovery (v1.10.0) - Trakt/TMDB/Jellyfin stats rendered into the prompt |
 | `favorites.py` | Favorites job (v1.12.0) - Jellyfin hearts -> Radarr profile upgrade + tag, Sonarr tag, SABnzbd priority |
@@ -169,7 +172,7 @@ SCHEDULER (scheduler.py) orchestrates everything:
 | `webui/schema.py` | Catalogue of every setting, by page: type, default, limits, help, restart flag. **Must change with `.env.example`** |
 | `webui/server.py` | Password-protected GUI HTTP server (thread of the scheduler): login, cross-site check, route tables, configuration, restart |
 | `webui/features.py` | Which part is live, in dry run or off, and what waits for a restart (v1.15.0) |
-| `webui/panels/` | Routes of the page's panels: `status.py`, `trakt.py`, `keep.py`, `shows.py` (v1.16.0), `queue.py` (v1.17.0), `estimator.py` (v1.18.0), and `lookup.py` for names (v1.15.0) |
+| `webui/panels/` | Routes of the page's panels: `status.py`, `trakt.py`, `keep.py`, `shows.py` (v1.16.0), `queue.py` (v1.17.0), `estimator.py` (v1.18.0), `people.py` (v1.19.0), and `lookup.py` for names (v1.15.0) |
 | `webui/runs.py` | The last poll, in memory (v1.15.0) |
 | `webui/db.py` | Read-only database queries for the panels (v1.15.0) |
 | `webui/jobs.py` | Longer work in child processes, with progress (v1.15.0) |
@@ -216,7 +219,7 @@ All but the main thread are daemon threads.
 | Main | always | Prepares the database, starts the others, then the poll loop every `RUN_INTERVAL_MINUTES` with housekeeping after each poll; handles SIGTERM/SIGINT |
 | Webhook server | always | `BoundedThreadingHTTPServer` on `WEBHOOK_PORT`. Each connection gets a thread and a 30 s deadline timer, at most `MAX_WEBHOOK_CONNECTIONS` at once |
 | Webhook workers (3) | always | One child process per queued series, so up to three webhooks run side by side |
-| Playback loop (`playback-<n>`) | always | Every `PLAYBACK_CHECK_INTERVAL` seconds its steps, one after another: `playback` (`media_automation.check_active_playback`, 30 s in total), `season-fetch` (`season_starts.drive`, 30 s), `force-queue` (`force_queue.enforce`, 20 s), `queue-guard` (`queue_guard.check`, 30 s), then `favorites` (`favorites.check_favorites`) and `keep` (`keep.check`), 60 s each. 10 s per call, one try. Owns one SQLite connection and one `requests.Session` |
+| Playback loop (`playback-<n>`) | always | Every `PLAYBACK_CHECK_INTERVAL` seconds its steps, one after another: `viewing-log` (`viewing_log.record`, 10 s in total), `playback` (`media_automation.check_active_playback`, 30 s in total), `season-fetch` (`season_starts.drive`, 30 s), `force-queue` (`force_queue.enforce`, 20 s), `queue-guard` (`queue_guard.check`, 30 s), then `favorites` (`favorites.check_favorites`) and `keep` (`keep.check`), 60 s each. 10 s per call, one try. Owns one SQLite connection and one `requests.Session` |
 | Playback watchdog | always | Every 60 s: starts a fresh loop if no step finished for max(10 × interval, 15 min); the stale one ends if it ever wakes. Every 15 min: `alerts.tick()` on its own short-lived connection |
 | Trakt discovery | `TRAKT_DISCOVERY_ENABLED` | Sleeps until `TRAKT_DISCOVERY_TIME`, then runs discovery as a child process |
 | Web GUI (`webui`) | `WEBUI_PASSWORD` set | HTTP server on `WEBUI_PORT`, one thread per request |
@@ -254,10 +257,11 @@ There is deliberately no lock around webhooks: the claim in the database already
 | `trakt_discovery.py` | `discover` | Daily at `TRAKT_DISCOVERY_TIME` | `TRAKT_SCRIPT_TIMEOUT` |
 | `trakt_discovery.py` | `validate` | **Test connections** in the GUI | 180 s |
 | `estimator.py` | `inputs` | The page Storage estimator, when it is opened | 180 s |
+| `viewing_log.py` | `import trakt` | **Copy Trakt history** on the page People and viewing log | 15 min |
 
 Child processes get `oom_score_adj` 500: if memory runs out, the kernel stops a child before the scheduler. SIGTERM is passed on to them, and to jobs of the settings page. The playback check runs inside the scheduler since v1.6.0; `media_automation.py playback` still exists for a check by hand.
 
-**Runs are recorded** in `job_runs` (v1.13.2, today only `discovery`): start, end, `ok` and, on failure, a reason: `timeout`, `database read-only` (exit code 3), `watched history unreadable` (4), otherwise `exit <n>`. Discovery itself adds how many titles it `requested`. Dry runs are not recorded, and a failure to record never stops a run.
+**Runs are recorded** in `job_runs` (v1.13.2; `discovery`, and since v1.19.0 `import-<source>` with counts only): start, end, `ok` and, on failure, a reason: `timeout`, `database read-only` (exit code 3), `watched history unreadable` (4), otherwise `exit <n>`. Discovery itself adds how many titles it `requested`. Dry runs are not recorded, and a failure to record never stops a run.
 
 ### Webhook HTTP Server
 
@@ -500,6 +504,46 @@ Added in v1.18.0. Works out, month by month, how much space stays free with a nu
 
 ---
 
+## viewing_log.py - What was played
+
+### Purpose
+Added in v1.19.0. Owner of the table `watch_events`; everybody else reads the view `watch_plays`. Only people in `HISTORY_USERS` are stored (read live). Empty = nobody, and no request is made. `DRY_RUN` does not matter: other services are asked with GET only. No title, name or ID goes into the log at INFO, into `job_runs` or into an alert. (The shared request helper logs the address of a failed request, which can hold item IDs.)
+
+### Recording
+`record()` is the first step of the playback loop. One `GET /Sessions` a pass, one row per play.
+
+- A play goes on as long as a good answer shows it. A failed or odd answer changes nothing. Not seen for 3 hours: it ended when it was seen last. Stopped and started again within 30 minutes: the same play goes on, and the break counts only if the position moved on by just that time. A better copy that replaces the file in the middle of a film makes two rows, of which the longer one is shown.
+- **Minutes:** the smaller one of the time since the last look and the way the position moved. After a jump, a rewind or a gap at most two passes count, while paused none, and never more than the runtime plus a tenth.
+- **TMDB number:** of a film from the session, of an episode from its show (`/Items`), never from the episode's own `ProviderIds`. Not found: asked again every 10 minutes while it plays.
+
+### Trakt
+`upkeep()` is the step `viewing` of `housekeeping.py`, once an hour. `sync_trakt()` asks `/sync/last_activities` and reads `/sync/history` from 14 days before the newest play if something changed. Once a day it compares the number of plays; if they differ, and once a month anyway, it reads everything (250 a page, at most once a day), adds what is new and marks what is gone. When the Trakt account belongs to somebody else from now on, the rows of the person before are hidden. An incomplete list changes nothing. A list with less than half of the known plays counts only if it says the same a day later.
+
+### One play from several sources
+Every source keeps its rows. `merge()` works out anew, for one person in one transaction, which rows are the same play (`dup_of`). The order of the imports does not matter.
+
+- 3 or more titles of Trakt in the same minute are `bulk`: seen, but the date means nothing. A `bulk` row counts only while the title has no real play; a look that is too short to count as opened is none.
+- The same play: from 15 minutes before the start to 30 minutes after the end of the other; two rows with only one time each within 3 hours, or the runtime of the film plus 30 minutes.
+- Kept is the first of: `jellyfin`, `jellystat`, `jellyfin_log`, `correction`, Trakt `scrobble`, `watch`, `bulk`. A look too short to count as opened comes after every real play. Two `correction` rows are never the same play.
+- `identify()` looks for missing title numbers: in Jellyfin once a day per row, then by the exact name among the known ones. A number found by name stays, so import Trakt first.
+
+Imports, sync, `merge` and `erase` hold the lock `viewing-log`; `record()` never waits for it.
+
+### CLI Commands
+| Command | Description |
+|---|---|
+| `python viewing_log.py status` | Rows per person, source and month |
+| `python viewing_log.py import trakt` | The whole history, as the button on the page does |
+| `python viewing_log.py import jellyfin-log <person> [-]` | Jellyfin's activity log, live or as JSON lines on stdin |
+| `python viewing_log.py import jellystat <person> -` | JSON lines on stdin: `id`, `user`, `end`, `seconds`, `series`, `name`, `s`, `e`, `item`, `series_item`, `year`, `client`, `device` |
+| `python viewing_log.py import corrections <file>` | Hides wrong rows and adds the real plays; a JSON file in the data folder |
+| `python viewing_log.py merge` | Look for duplicates again |
+| `python viewing_log.py erase --person <id>` | Delete everything of one person, after the ID was typed again (`docker exec -it`) |
+
+With `--dry-run` nothing is written. An import prints one JSON line: `{"result": {counts}}` or `{"error": text}`. Exit codes: 0 good, 1 nothing was imported, 2 wrong usage.
+
+---
+
 ## trakt_discovery.py - Content Discovery Engine
 
 ### Purpose
@@ -643,7 +687,7 @@ Added in v1.14.0, off by default (`KEEP_MODE`). Decides from hearts, stars and h
 | `trakt_ratings.py` | Copies the ratings of the Trakt account to `trakt_ratings`. A rating of 3, 7 or 10 at exactly 00:00:00 is a thumb of a streaming app and never decides anything |
 | `people.py` | Who is who: the Jellyfin account behind `AI_PROFILE_JELLYFIN_USER`, and each account's number in Seerr. Cached for 10 minutes; a failed read is not cached |
 | `maintainerr.py` | Client for Maintainerr: read the rules and "Leaving Soon", start a rule run. It never adds a title |
-| `housekeeping.py` | Small background jobs in a child process of their own: `stars`, `blocks` and `prune` |
+| `housekeeping.py` | Small background jobs in a child process of their own: `stars`, `blocks`, `viewing` and `prune` |
 | `favorites.py` | Still does the work after a new heart; `keep.py` uses the same functions for a star |
 
 ### The decision
@@ -680,7 +724,7 @@ These do nothing:
 ### Where it runs
 - `keep.check()` is a step of the playback loop, right after `favorites` (60 s in total, at most every `FAVORITES_CHECK_INTERVAL_SECONDS`). A quiet pass costs one Jellyfin request per account. The lists of Radarr and Sonarr are used for 15 minutes and read again before anything changes, or when a heart or star belongs to a title they don't have.
 - Film profiles (`KEEP_MANAGE_PROFILES`) are looked at every 15 minutes. A film with a Remux file or the tag belongs on `FAVORITES_TO_PROFILE`, any other on `FAVORITES_FROM_PROFILE`. Films on another profile, with an unknown file quality or with a download in Radarr's queue are left alone. No search.
-- `housekeeping.py` runs after every poll in a child process (never two at once, stopped after 15 minutes). `stars` asks Trakt whether a rating changed and reads the lists if so, once a day anyway, and while a removed star waits for its second look 10 minutes later. It is skipped while `KEEP_MODE` or `KEEP_STAR_THRESHOLD` is `off`. `blocks` gives back releases that `queue_guard.py` had blocked, `prune` deletes old rows of `job_runs` and `queue_guard`, both once a day.
+- `housekeeping.py` runs after every poll in a child process (never two at once, stopped after 15 minutes). `stars` asks Trakt whether a rating changed and reads the lists if so, once a day anyway, and while a removed star waits for its second look 10 minutes later. It is skipped while `KEEP_MODE` or `KEEP_STAR_THRESHOLD` is `off`. `blocks` gives back releases that `queue_guard.py` had blocked, `viewing` looks after the viewing log every hour, `prune` deletes old rows of `job_runs` and `queue_guard` once a day.
 - After a tag changed, Maintainerr's rules are started for that type, at most every 10 minutes. 30 minutes after a title was kept, `keep.py` looks whether it has left "Leaving Soon" and alerts if not: Maintainerr does not look at tags again when it deletes.
 
 ### CLI Commands
@@ -710,7 +754,7 @@ A browser page (v1.13.0, rebuilt in v1.15.0) for viewing and changing every sett
 - Protected keys are never taken from the GUI file: `WEBUI_PASSWORD`, `WEBUI_PORT`, `WEBUI_ENABLED` (reserved, not used), `WEBHOOK_PORT`, `DATA_DIR`, `DB_PATH`, `CONFIG_OVERRIDES_PATH`.
 
 ### Pages and fields (`schema.py`)
-`GROUPS` is the menu; a group without a page is not sent to the browser. A page is one entry of `SECTIONS`: `id`, `nav` (its group), `title`, `intro`, `panels` above its fields, `panels_after` below them, `fields`. Each setting is on exactly one page, and at most **12 fields** of a page are visible; the rest is `advanced`. `connections` may have more, because a first setup needs all of them (today it has 12).
+`GROUPS` is the menu; a group without a page is not sent to the browser. A page is one entry of `SECTIONS`: `id`, `nav` (its group), `title`, `intro`, `panels` above its fields, `panels_after` below them, `fields`. Each setting is on exactly one page, and at most **12 fields** of a page are visible; the rest is `advanced`. `connections` may have more, because a first setup needs all of them (today it has 11).
 
 | Key of a field | Meaning |
 |---|---|
@@ -741,6 +785,7 @@ The page never hides a changed or wrong field, whatever `show_if` or Advanced sa
 | `shows` | New shows and seasons | `season_starts.describe()`; no database. Its two buttons fill in fields and save nothing |
 | `profiles` | Keeping titles | Like `keep` if `KEEP_MANAGE_PROFILES` is on, otherwise `off` |
 | `queue` | Downloads | `QUEUE_GUARD` |
+| `viewlog` | People and viewing log | On if somebody is in `HISTORY_USERS`. Never a dry run (`own`: it only writes its own table) |
 | `imports` | Downloads | `AUTO_IMPORT_BLOCKED` |
 
 `mode` is what runs now, not what was saved: a `restart=True` setting counts with its value from the start of the scheduler. `discovery` and `imports` run in new processes, so there `DRY_RUN` and `AUTO_IMPORT_BLOCKED` count as they are saved in the file at this moment. An empty switch is off, whatever its default is, as in the program.
@@ -764,6 +809,8 @@ The page never hides a changed or wrong field, whatever `show_if` or Advanced sa
 | `GET /api/estimate/inputs` | Storage estimator: what was read last (averages, no single titles), the state of the reading, and the numbers of the settings |
 | `POST /api/estimate/refresh` | Reads Radarr, Sonarr and Maintainerr again, as a job |
 | `GET /api/estimate?films=&shows=&first=&last=&previews=&keep=&reserve=&profile=` | Calculates. What is left out counts as in the settings; numbers out of range are cut to it. `{"error"}` while there are no sizes |
+| `GET /api/people` | People and viewing log: `recording`, `playing_now`, per person `plays` and `last_play`, the copy of the Trakt history, and its job. No titles, no names |
+| `POST /api/people/trakt` | Reads the whole Trakt history again, as a job. 409 while nobody is ticked or no person is behind the Trakt account |
 | `GET /api/lookup/people`, `/api/lookup/profiles` | `{"items": [{"value", "label"}]}`: Jellyfin accounts, Radarr's quality profiles. Good answers are kept for 60 s; 502 if the service doesn't answer or is not set up |
 
 Errors are `{"error": "…"}`. A body over 256 KB gets 413. Any crash inside a route is a 500 with a neutral text; the log gets the path, the kind of error, file and line, never the query, the body or the error's own text.
@@ -775,7 +822,7 @@ A panel is the part of a page that is no setting. It has two halves with the sam
 - `server.py` checks the password for every request, and header and origin for every POST, **before** it looks up the route. A path that is used twice stops the start.
 - A GET reads only our own database and memory. What asks another service is a POST, except the names and the Trakt status, which are cached.
 - Panels never import `trakt_discovery` (it freezes the settings at import) or `anthropic`. `tests/test_imports.py` checks it.
-- `webui/db.py` opens a read-only connection per call and returns an empty list while the file or a table is missing, so a panel can show its empty state.
+- `webui/db.py` opens a read-only connection per call and returns an empty list while the file or a table is missing, so a panel can show its empty state. `ask(fn)` gives such a connection to a function of another module (v1.19.0).
 - A new panel needs its module in `MODULES` (`webui/panels/__init__.py`), its id in `panels` of a page in `schema.py`, its script in `JS_FILES` and a `<script>` tag in `index.html`, in the same order. The rules for the script are the comment at the top of `js/core.js`.
 
 | Panel | Shows | Reads |
@@ -786,9 +833,10 @@ A panel is the part of a page that is no setting. It has two halves with the sam
 | `shows` | New shows and seasons | `season_starts.describe()` for an invented show; the size of an episode from the last reading of the estimator |
 | `queue` | Downloads | `queue_guard`, and in `app_state` whether the brake stopped it |
 | `estimator` | Storage estimator | `estimator:inputs` in `app_state`; everything is calculated at each request |
+| `people` | People and viewing log | `viewing_log.summary()`. The three ticks of a person fill in the fields of three settings; saving stays a step of its own |
 
 ### Jobs (`jobs.py`)
-For longer work that a page starts: `start(name, label, args, timeout, stdin, heavy)`, `status`, `cancel`, `running`. The work runs in a child process (`oom_score_adj` 500), one job per name and one heavy job in all at a time, with a time limit. The child prints one JSON object per line: `{"phase", "done", "total"}` while it works, `{"result"}` or `{"error"}` at the end. The state is in memory and ends with a restart; a stop of the container also stops the jobs. Each child leads a process group of its own (v1.18.0), so Cancel and the time limit also end what it has started; a restart only ends the job itself. The storage estimator uses it.
+For longer work that a page starts: `start(name, label, args, timeout, stdin, heavy)`, `status`, `cancel`, `running`. The work runs in a child process (`oom_score_adj` 500), one job per name and one heavy job in all at a time, with a time limit. The child prints one JSON object per line: `{"phase", "done", "total"}` while it works, `{"result"}` or `{"error"}` at the end. The state is in memory and ends with a restart; a stop of the container also stops the jobs. Each child leads a process group of its own (v1.18.0), so Cancel and the time limit also end what it has started; a restart only ends the job itself. The storage estimator and the copy of the Trakt history use it.
 
 ### The page script
 No build step and no framework. `index.html` loads `js/core.js` (elements, server calls, panels, the line for a fault in the page), `js/fields.js` (controls), `js/page.js` (menu, notices, saving, dialog, restart), `js/charts.js` (the line chart, v1.18.0), `js/panels/*.js` and `js/main.js`, in the order of `JS_FILES`. Up to 820 px wide the menu is one selection list. The footer carries the notices that Trakt and TMDB ask for, word for word, and the version. How to test and preview the page is in [_shared-conventions.md](docs/roadmap/_shared-conventions.md).
@@ -797,7 +845,7 @@ No build step and no framework. `index.html` loads `js/core.js` (elements, serve
 - No password, no GUI. Failed logins are delayed and logged.
 - State-changing requests need the `X-Cascade-Request: 1` header and a same-origin `Origin` (CSRF protection against a site riding the browser's saved Basic-auth login).
 - Strict `Content-Security-Policy: default-src 'self'`; the page loads nothing from the internet, has no inline script or style and sets all content as text, never as markup.
-- The page shows film and show titles and the names of the Jellyfin accounts to whoever has the password.
+- The page shows film and show titles and the names of the Jellyfin accounts to whoever has the password, and for people in the viewing log how many plays are recorded and when the last one was.
 - Plain HTTP, like the webhook listener: LAN or reverse proxy only.
 
 ### Trakt sign-in
@@ -880,6 +928,7 @@ Defaults and meaning are in the [README table](./README.md#environment-variables
 | AI discovery | `GEMINI_API_KEY`, `AI_MODEL`, `AI_WEB_SEARCH`, `AI_HISTORY_ITEMS`, `AI_SUGGESTIONS_MULTIPLIER`, `AI_TIMEOUT_SECONDS`, `AI_MIN_RATING`, `AI_MIN_VOTES` | `trakt_discovery.py` |
 | Taste profile | `AI_PROFILE`, `AI_PROFILE_JELLYFIN_USER`, `AI_PROFILE_HALF_LIFE_DAYS` | `trakt_discovery.py`, `taste_profile.py`; `people.py` reads the Jellyfin user |
 | Favorites | `FAVORITES_ENABLED`, `FAVORITES_DRY_RUN`, `FAVORITES_FROM_PROFILE`, `FAVORITES_TO_PROFILE`, `FAVORITES_TAG`, `FAVORITES_TAG_SERIES`, `FAVORITES_SAB_PRIORITY`, `FAVORITES_CHECK_INTERVAL_SECONDS`, `FAVORITES_JELLYFIN_USER_IDS` | `favorites.py` |
+| Viewing log | `HISTORY_USERS` | `viewing_log.py`; read live, no restart |
 | What stays | `KEEP_MODE`, `KEEP_STAR_THRESHOLD`, `KEEP_MANAGE_PROFILES`, `MAINTAINERR_URL` | `keep.py`, `trakt_ratings.py`, `maintainerr.py` |
 | Alerts | `ALERT_WEBHOOK_URL`, `ALERT_EMAIL_TO`, `ALERT_EMAIL_FROM`, `ALERT_EMAIL_SUBJECT_PREFIX`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_USE_TLS` | `alerts.py`, `trakt_discovery.py` |
 
@@ -1000,6 +1049,23 @@ PRIMARY KEY (sonarr_id, season_number)
 | `dry` | INTEGER | 1 = only noted in a dry run |
 | `removed_at`, `released_at` | TEXT | When it was removed; when its blocklist entry was taken back |
 
+**`watch_events`** (v1.19.0) - What was played, one row per play and source. Owner: `viewing_log.py`
+
+| Column | Description |
+|---|---|
+| `person` | Jellyfin user ID, lower case, no dashes |
+| `source`, `source_ref` | `jellyfin` (recorded here), `jellyfin_log`, `jellystat`, `trakt`, `correction`, and the key there. Unique together with `person` |
+| `media_type`, `tmdb_id`, `season`, `episode` | `movie` or `episode`; for an episode `tmdb_id` is the show. NULL = not known yet |
+| `title`, `episode_title`, `year`, `item_id`, `series_item_id`, `app`, `device` | As the source gave them |
+| `started_at`, `ended_at`, `time_quality` | Either time may be NULL. `exact`, `minute`, `day` or `bulk` (the date means nothing) |
+| `minutes`, `runtime_min`, `max_pct` | Watched without pauses; the furthest point in percent |
+| `is_open`, `last_seen_at`, `last_position` | A play that is going on |
+| `removed` | 0 shown, 1 no longer at the source, 2 hidden by a correction |
+| `dup_of` | The row that stands for the same play |
+| `looked_up_at`, `created_at` | Last question for the title number; when the row was written |
+
+**`watch_plays`** (v1.19.0) - View on `watch_events` without duplicates and hidden rows. **Read this one.** Adds `played_at` (start, else end), `opened` (1 from 10 minutes or half of a short runtime; without minutes 1 for `trakt` and `correction`; NULL = not known, always so for `bulk`) and `finished` (from 80 %, NULL = not known).
+
 **`priority_boosts`** - Seasons whose downloads were moved up in SABnzbd. No longer written since v1.16.0. Owner: `media_automation.py`
 ```sql
 sonarr_id INTEGER, season_number INTEGER, boosted_at TEXT
@@ -1062,6 +1128,7 @@ key TEXT PRIMARY KEY, value TEXT, updated_at TEXT
 -- "queue-guard:stopped"        time and number of removals when the brake stopped it
 -- "queue-guard:resumed"        when somebody let it go on; removals before that no longer count
 -- "queue-guard:removing"       removals asked for but not confirmed yet, per app
+-- "viewing:trakt"              whose Trakt history was copied, when, and what Trakt said the last time
 -- "estimator:inputs"           sizes, keep times and planned removals, read by the storage estimator
 -- "alerts.since"   when the check for silent stops ran for the first time
 -- "alerts.last-tick", "alerts.probe"   when it ran last, and its test write
@@ -1173,8 +1240,8 @@ Every request to Jellyfin carries `Authorization: MediaBrowser Token="<key>"` (J
 | `/Items?userId={id}` | Hearts, and which titles are there (`keep.py`) |
 | `/UserFavoriteItems/{id}?userId={id}` (DELETE) | Take the star-giver's own heart off after a low star |
 | `/Users/{id}/Items/{id}`, `/Items/{id}` | A show's TVDB id |
-| `/Sessions` | Active playback |
-| `/System/ActivityLog/Entries`, `/Items?ids=…` | Plays the loop missed |
+| `/Sessions` | Active playback; the viewing log |
+| `/System/ActivityLog/Entries`, `/Items?ids=…` | Plays the loop missed; import and title numbers of the viewing log |
 | `/System/Info` | `validate`, check for silent stops |
 
 ### Seerr
@@ -1211,7 +1278,8 @@ No key: Maintainerr has none. Keep it inside your network.
 | `/oauth/device/token` (on `auth.trakt.tv`) | No | Has the code been approved? |
 | `/oauth/token` (on `auth.trakt.tv`) | No | Renew the sign-in |
 | `/users/settings` | Yes | Is the sign-in still accepted? (GUI) |
-| `/sync/last_activities` | Yes | `validate`; has a rating changed? |
+| `/sync/last_activities` | Yes | `validate`; has a rating changed, or a play been added? |
+| `/sync/history` | Yes | Copy for the viewing log (250 a page) |
 | `/sync/ratings/{type}s` | Yes | Stars and thumbs (all pages) |
 | `/recommendations/{type}s` | Yes | Recommendations |
 | `/users/me/watchlist/{type}s` | Yes | Watchlist (all pages) |
@@ -1268,12 +1336,13 @@ Every 15m -> media_automation.py
    -> Season >= 75% of its aired episodes: unlock next, priority High
 -> Once after the update to v1.13.4: fetch missed episodes
 -> In-progress boost, queue guard, blocked imports, database cleanup
-Then -> housekeeping.py: stars from Trakt, blocks that are given back, old rows
+Then -> housekeeping.py: stars and plays from Trakt, blocks that are given back, old rows
 ```
 
 ### Flow 3: Playback Detection
 ```
-Every 45s, inside the scheduler -> check_active_playback
+Every 45s, inside the scheduler -> the viewing log notes who plays what (only people who are ticked)
+-> check_active_playback
 -> Poll Jellyfin /Sessions; nobody tracked plays an episode that matters: done
 -> E01 of a locked season, or any episode of a waiting one
    -> claim the season -> flag and episodes on -> SeasonSearch

@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v1.19.0] - 2026-12-24
+
+The container keeps its own log of what is played, and for how long. Off until you tick somebody.
+
+### Added
+- **The page People and viewing log:** one line per Jellyfin account with three ticks: whose watching unlocks seasons, whose hearts keep titles, and whose history counts for the picks. Only people with the last tick are recorded.
+- **The viewing log** (`HISTORY_USERS`): what is played in Jellyfin, from when to when, how many minutes without pauses, and how far. A film you stop and go on with within half an hour is one play.
+- **A copy of the Trakt history** of the same person, looked at every hour. Lists that were imported or marked in one go count as "seen, date unknown", and one play that arrives from several sources counts once.
+- `python viewing_log.py import` brings in older plays: Jellyfin's activity log, Jellystat, and corrections of your own. Safe to repeat.
+
+### Changed
+- "Whose watching unlocks seasons", "Whose hearts count" and "Whose Trakt account this is" moved to the new page.
+
+### Fixed
+- A Jellyfin ID that was saved with dashes or in capitals now also unlocks a season at the moment somebody presses play.
+
+### Notes
+- Ask people before you tick them. The log stays in your own database; once the weekly picks of a later version are on, the history of ticked people goes to the AI provider you chose. `viewing_log.py erase --person <id>` deletes everything about one person.
+- Nothing reads the log yet. The weekly picks (v1.21.0) and the learning (v1.22.0) will.
+- SemVer: MINOR. One new setting, empty by default, one new table and one view. 2076 unit tests.
+
 ## [v1.18.0] - 2026-12-24
 
 A new page shows what your numbers mean for your disks: how many terabytes a month, and when they are full. It informs you and never stops a download.
@@ -631,6 +652,7 @@ Initial public release.
 - **Docker image** published to GHCR (`ghcr.io/normalee1993/cascade-media`).
 - **Unraid Community Applications template** in `templates/cascade-media.xml`.
 
+[v1.19.0]: https://github.com/normalee1993/cascade-media/releases/tag/v1.19.0
 [v1.18.0]: https://github.com/normalee1993/cascade-media/releases/tag/v1.18.0
 [v1.17.0]: https://github.com/normalee1993/cascade-media/releases/tag/v1.17.0
 [v1.16.0]: https://github.com/normalee1993/cascade-media/releases/tag/v1.16.0

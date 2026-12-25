@@ -15,20 +15,27 @@ import db
 WAIT_SECONDS = 5
 
 
-def rows(sql, params=()):
-    """The answer as a list of dicts; [] while the table or the file is missing.
-    Any other error goes up."""
+def ask(fn):
+    """fn(conn) with such a connection, for the module that owns the tables. None
+    while the table or the file is missing. Any other error goes up."""
     path = db.path()
     if not os.path.exists(path):
-        return []
+        return None
     with closing(sqlite3.connect(f"file:{quote(path)}?mode=ro", uri=True, timeout=WAIT_SECONDS)) as conn:
-        conn.row_factory = sqlite3.Row
         try:
-            return [dict(row) for row in conn.execute(sql, params)]
+            return fn(conn)
         except sqlite3.OperationalError as e:
             if "no such table" in str(e):
-                return []
+                return None
             raise
+
+
+def rows(sql, params=()):
+    """The answer as a list of dicts; [] while the table or the file is missing."""
+    def read(conn):
+        conn.row_factory = sqlite3.Row
+        return [dict(row) for row in conn.execute(sql, params)]
+    return ask(read) or []
 
 
 def _parsed(text):

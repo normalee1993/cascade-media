@@ -283,6 +283,7 @@
   <Config Name="Favorites Check Interval" Target="FAVORITES_CHECK_INTERVAL_SECONDS" Default="45" Mode="" Description="How often to look for new hearts, in seconds. Rides on the playback check, so values below that interval have no extra effect." Type="Variable" Display="advanced" Required="false" Mask="false">45</Config>
 
   <Config Name="Favorites Jellyfin User IDs" Target="FAVORITES_JELLYFIN_USER_IDS" Default="" Mode="" Description="Comma-separated Jellyfin user IDs (UUIDs) whose hearts count. Blank = the same users as JELLYFIN_USER_IDS." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="History Users" Target="HISTORY_USERS" Default="" Mode="" Description="Comma-separated Jellyfin user IDs whose plays are recorded in the viewing log. Ask them first: once the weekly picks are on, their history goes to the AI provider you chose. Blank = nobody is recorded." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
 
   <!-- ═══════════════════════════════════════════════════════════════ -->
   <!-- WHAT STAYS (v1.14.0)                                            -->

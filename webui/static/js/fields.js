@@ -1,7 +1,7 @@
 "use strict";
 
 // Every setting on the page: its control, the line below it, and when it shows.
-// Adds to App: fieldRow, focusField, syncRows, setPending, visible, firstError, forgetNames.
+// Adds to App: fieldRow, focusField, syncRows, setPending, visible, firstError, forgetNames, namesFor.
 (() => {
   const { $, h, state, shownValue, effective } = App;
 
@@ -22,7 +22,8 @@
   App.setPending = (f, value) => {
     const same = f.type === "secret" ? value === ""
       : value === "" ? !f.value : plainForm(f, value) === plainForm(f, String(f.value || f.default || ""));
-    if (same) state.pending.delete(f.key);
+    // While a save is on its way, going back to the old value is a change too.
+    if (same && !(state.saving && state.saving.has(f.key) && f.type !== "secret")) state.pending.delete(f.key);
     else state.pending.set(f.key, { value });
     delete state.errors[f.key];
   };
@@ -56,6 +57,12 @@
     }
     return asking.get(url);
   }
+
+  /** The names for a setting, for a panel: {items, fault}. One request for the fields and the panels together. */
+  App.namesFor = async (f) => {
+    const fault = names.has(address(f)) ? "" : await loadNames(f);
+    return { items: names.get(address(f)) || [], fault };
+  };
 
   const plain = (text) => String(text).trim().toLowerCase().replace(/-/g, "");
   // An ID may be written with or without dashes, and a person by name. A name that

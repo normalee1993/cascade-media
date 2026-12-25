@@ -1110,6 +1110,20 @@ class ApiNoneResponseContractTests(unittest.TestCase):
              patch.object(media_automation, "JELLYFIN_USER_IDS", ["u1"]):
             media_automation.check_active_playback(conn=MagicMock())
 
+    def test_check_active_playback_knows_an_id_with_dashes(self):
+        """Jellyfin accepts both forms, and the settings page shows the tick for both."""
+        plain = "0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+        dashed = "0A1B2C3D-4E5F-6071-8293-A4B5C6D7E8F9"
+        for saved, sent, asked in ((dashed, plain, 1), (plain, dashed, 1), (plain, plain[::-1], 0), (plain, None, 0)):
+            sessions = [{"NowPlayingItem": {"Type": "Episode", "IndexNumber": 1, "ParentIndexNumber": 1,
+                                            "SeriesName": "X"}, "UserId": sent}]
+            with self.subTest(saved=saved, sent=sent), \
+                 patch.object(media_automation, "jellyfin_get", side_effect=lambda path, *a, **k: sessions if path == "/Sessions" else None), \
+                 patch.object(media_automation, "sonarr_get", return_value=None) as sonarr, \
+                 patch.object(media_automation, "JELLYFIN_USER_IDS", [saved]):
+                media_automation.check_active_playback(conn=MagicMock())
+                self.assertEqual(sonarr.call_count > 0, bool(asked))
+
     def test_cleanup_unwanted_queue_items_skips_on_none_episodes(self):
         with patch.object(media_automation, "sonarr_get", return_value=None):
             cancelled = media_automation.cleanup_unwanted_queue_items(1, "Show")

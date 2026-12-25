@@ -42,7 +42,7 @@ APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 # In the order index.html loads them. A fixed list: no file name ever comes from a request.
 JS_FILES = ("core.js", "fields.js", "page.js", "charts.js", "panels/status.js", "panels/trakt.js", "panels/keep.js", "panels/shows.js",
-            "panels/queue.js", "panels/estimator.js", "main.js")
+            "panels/queue.js", "panels/estimator.js", "panels/people.js", "main.js")
 STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.css": ("app.css", "text/css; charset=utf-8"),

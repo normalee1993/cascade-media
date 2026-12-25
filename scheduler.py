@@ -45,6 +45,7 @@ import force_queue
 import season_starts
 import settings
 import trakt_client
+import viewing_log
 
 logging.basicConfig(
     level=logging.INFO,
@@ -894,6 +895,8 @@ def playback_check_loop(generation=None):
 
         # (name, what to call, time limit in seconds for its service calls)
         steps = (
+            # Before anything that can take long. No-op while HISTORY_USERS is empty.
+            ("viewing-log", lambda: viewing_log.record(conn, session=session), 10),
             ("playback", lambda: media_automation.check_active_playback(
                 conn, session=session, stop_event=shutdown_event), 30),
             # What a play set off, step by step; also retries what failed. No-ops unless

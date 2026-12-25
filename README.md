@@ -201,6 +201,29 @@ It tells the container's own new titles apart by the request tag of `SEERR_USER_
 docker exec cascade-media python -u /app/estimator.py show --films 10 --shows 10 --first 2 --keep 180 --reserve 5
 ```
 
+### Viewing log
+
+*(v1.19.0+)* Trakt is a poor clock: a list you imported carries the minute of the import, and nothing says for how long something was played. So the container can keep its own log. On the page **People and viewing log** you tick whose history counts (`HISTORY_USERS`). Nobody is ticked at first, and then nothing is recorded.
+
+- **What is recorded:** films and episodes that a ticked person plays in Jellyfin, with the minutes really watched, without pauses, and how far they got. Ten minutes count as opened, 80 % as finished.
+- **Trakt** of the person behind the sign-in (`AI_PROFILE_JELLYFIN_USER`) is copied every hour, if that person is ticked. A play you delete on Trakt disappears here too.
+- **One play counts once,** also when it arrives from Jellyfin and from Trakt. Titles that were marked in one go count as seen, but their date means nothing.
+- **`DRY_RUN` does not stop the log.** It writes only to its own database.
+
+Older plays can be brought in once. Every import can be repeated safely, and `--dry-run` only counts:
+
+```bash
+docker exec cascade-media python /app/viewing_log.py import trakt                      # also a button on the page
+docker exec cascade-media python /app/viewing_log.py import jellyfin-log <person>      # Jellyfin's activity log
+docker exec cascade-media python /app/viewing_log.py status                            # rows per person, source and month
+```
+
+`<person>` is the ID of the Jellyfin account. **Ask people before you tick them:** once the weekly picks of a later version are on, their history goes to the AI provider you chose. Taking a tick off stops the recording; this deletes what is there, after you have typed the ID again:
+
+```bash
+docker exec -it cascade-media python /app/viewing_log.py erase --person <id>
+```
+
 ## Trakt Content Discovery
 
 Automatically discovers trending, popular, and recommended content via the Trakt API and requests it through Seerr. TV shows request only Season 1 — the core automation's E01-preview logic handles progressive unlocking as people watch.
@@ -469,11 +492,12 @@ Then open `http://<server-ip>:9292` and log in with any username and that passwo
 | | Rules for picks | Ratings, votes, years, languages, genres, content ratings |
 | | Networks and streaming | The rules that need a TMDB key |
 | | AI model | The Gemini key and the model |
-| | Taste | The taste profile, and whose Trakt account this is |
+| | Taste | The taste profile |
 | What stays and downloads | New shows and seasons | How a new show starts, when a season unlocks, the priority boost |
 | | Keeping titles | Hearts, stars and film profiles, and what they decided |
 | | Downloads | Repeated and refused downloads: what was removed and why, what waits. Stuck imports |
 | | Storage estimator | When the disks are full with this many new titles a week. Information only |
+| Household | People and viewing log | Whose watching, hearts and history count, whose Trakt account this is, and the copy of the Trakt history |
 | System | Connections | Addresses and keys of the other services |
 | | Trakt account | Is Trakt connected? Connect it here |
 | | Schedule and safety | The general dry run, how often Cascade looks, the webhook secret |
@@ -503,7 +527,7 @@ This is what runs now. A saved change that waits for a restart does not count ye
 - **Test connections** runs the same checks as the [`validate`](#validate--check-every-integration) command against the saved settings.
 - `WEBHOOK_PORT`, `WEBUI_PORT`, `WEBUI_PASSWORD` and `DATA_DIR` are part of how the container is created (port and volume mappings), so they stay in `.env`.
 
-**Who can see what:** whoever has the page password can see film and show titles and the names of your Jellyfin accounts. The GUI speaks plain HTTP, like the webhook listener, so all of this and the password travel unencrypted: keep it on your LAN, or put it behind your reverse proxy if you want it reachable elsewhere.
+**Who can see what:** whoever has the page password can see film and show titles and the names of your Jellyfin accounts, and for people in the viewing log how many plays are recorded and when the last one was. The GUI speaks plain HTTP, like the webhook listener, so all of this and the password travel unencrypted: keep it on your LAN, or put it behind your reverse proxy if you want it reachable elsewhere.
 
 ### Unraid: icon, WebUI link and Compose Manager
 
@@ -634,6 +658,7 @@ All configuration is done via the `.env` file (see `.env.example` for a template
 | `FAVORITES_SAB_PRIORITY` | `high` | SABnzbd priority for an upgraded movie's download: `low`, `normal`, `high`, `force`. `normal` leaves it alone; `high` and `force` only ever raise a job. A paused job is not touched. |
 | `FAVORITES_CHECK_INTERVAL_SECONDS` | `45` | How often to look for new hearts. Rides on the playback check, so values below `PLAYBACK_CHECK_INTERVAL` have no extra effect. |
 | `FAVORITES_JELLYFIN_USER_IDS` | `JELLYFIN_USER_IDS` | Comma-separated Jellyfin user IDs whose hearts count. |
+| `HISTORY_USERS` | | Comma-separated Jellyfin user IDs whose plays are recorded in the [viewing log](#viewing-log). Empty = nobody. |
 | `KEEP_MODE` | `off` | `off`, `dry-run` or `on`: stars and removed hearts decide what a cleanup tool may remove, see [What stays](#what-stays-stars-and-hearts). |
 | `KEEP_STAR_THRESHOLD` | `off` | `1` to `10`: this many stars or more keep a title, fewer let it go early. `off` = stars do nothing. |
 | `KEEP_MANAGE_PROFILES` | `false` | Keep films with a Remux file or the favorites tag on `FAVORITES_TO_PROFILE` and all others on `FAVORITES_FROM_PROFILE`. |

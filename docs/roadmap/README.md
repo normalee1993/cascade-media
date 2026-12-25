@@ -16,7 +16,7 @@ Built mostly top to bottom; two releases may be in work side by side, but they a
 | 6 | v1.16.0 | [New shows start small](v1.16.0-start-small.md): a few episodes, the first play fetches the rest | released |
 | 7 | v1.17.0 | [Queue guard](v1.17.0-queue-guard.md): the same release is never downloaded twice; refused downloads leave the queue | released |
 | 8 | v1.18.0 | [Storage estimator](v1.18.0-storage-estimator.md): what the weekly numbers mean for the disks. Information only, never a limit | released |
-| 9 | v1.19.0 | Own viewing log; choose whose history counts | planned |
+| 9 | v1.19.0 | [Own viewing log](v1.19.0-viewing-log.md): what was played and for how long; choose whose history counts | released |
 | 10 | v1.20.0 | Any AI model, with a stand-in and a test button | planned |
 | 11 | v1.21.0 | Weekly picks: search widely, let the AI judge, request a set number per week | planned |
 | 12 | v1.22.0 | Learns from what was opened; results page | planned |

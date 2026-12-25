@@ -2761,6 +2761,11 @@ def _boost_in_progress_season(conn, sonarr_id, season_number, title):
 # ============================================================
 # PLAYBACK DETECTION (Jellyfin /Sessions polling)
 # ============================================================
+def _plain_id(user_id):
+    """A Jellyfin user id may be saved with dashes or in capitals."""
+    return str(user_id or "").strip().replace("-", "").lower()
+
+
 def check_active_playback(conn, session=None, stop_event=None):
     """Check Jellyfin's active sessions for a play that sets off a season: any
     episode of a season that started small, episode 1 of every other locked one.
@@ -2784,11 +2789,11 @@ def check_active_playback(conn, session=None, stop_event=None):
 
     # NOTE: jf_session is a Jellyfin session dict, distinct from the `session`
     # parameter (the optional HTTP requests.Session).
-    playing = []
+    playing, tracked = [], {_plain_id(user_id) for user_id in JELLYFIN_USER_IDS}
     for jf_session in sessions or []:
         now_playing = jf_session.get("NowPlayingItem")
         if (not now_playing or now_playing.get("Type") != "Episode"
-                or jf_session.get("UserId", "") not in JELLYFIN_USER_IDS):
+                or _plain_id(jf_session.get("UserId")) not in tracked):
             continue
         # Specials / unnumbered items carry IndexNumber/ParentIndexNumber of None;
         # one such session must not abort the whole loop (S18).

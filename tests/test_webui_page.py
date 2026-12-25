@@ -45,18 +45,20 @@ PAGES = {
         "TMDB_DISALLOWED_NETWORKS", ""),
     ("picked", "ai"): ("GEMINI_API_KEY AI_MODEL AI_WEB_SEARCH",
                        "AI_TIMEOUT_SECONDS AI_HISTORY_ITEMS AI_SUGGESTIONS_MULTIPLIER"),
-    ("picked", "taste"): ("AI_PROFILE AI_PROFILE_JELLYFIN_USER AI_PROFILE_HALF_LIFE_DAYS", ""),
+    ("picked", "taste"): ("AI_PROFILE AI_PROFILE_HALF_LIFE_DAYS", ""),
     ("stays", "cascade"): ("NEW_SHOW_FIRST_EPISODES NEW_SHOW_LAST_EPISODE NEW_SHOW_PREVIEWS NEW_SHOW_REST_TRIGGER "
                            "NEW_SHOW_REST_PRIORITY WATCH_THRESHOLD INPROGRESS_BOOST_WINDOW_DAYS",
                            "NEW_SERIES_LOOKBACK_HOURS"),
     ("stays", "downloads"): ("QUEUE_GUARD AUTO_IMPORT_BLOCKED", ""),
     ("stays", "estimator"): ("", ""),
     ("stays", "favorites"): (
-        "FAVORITES_ENABLED FAVORITES_DRY_RUN FAVORITES_JELLYFIN_USER_IDS FAVORITES_TAG_SERIES KEEP_MODE "
+        "FAVORITES_ENABLED FAVORITES_DRY_RUN FAVORITES_TAG_SERIES KEEP_MODE "
         "KEEP_STAR_THRESHOLD FAVORITES_FROM_PROFILE FAVORITES_TO_PROFILE KEEP_MANAGE_PROFILES FAVORITES_SAB_PRIORITY",
         "FAVORITES_TAG FAVORITES_CHECK_INTERVAL_SECONDS"),
+    ("household", "people"): ("AI_PROFILE_JELLYFIN_USER",
+                              "JELLYFIN_USER_IDS FAVORITES_JELLYFIN_USER_IDS HISTORY_USERS"),
     ("system", "connections"): (
-        "SONARR_URL SONARR_API_KEY RADARR_URL RADARR_API_KEY JELLYFIN_URL JELLYFIN_API_KEY JELLYFIN_USER_IDS "
+        "SONARR_URL SONARR_API_KEY RADARR_URL RADARR_API_KEY JELLYFIN_URL JELLYFIN_API_KEY "
         "SEERR_URL SEERR_API_KEY SABNZBD_URL SABNZBD_API_KEY MAINTAINERR_URL", "SEERR_USER_ID"),
     ("system", "trakt"): ("TRAKT_CLIENT_ID TRAKT_CLIENT_SECRET", ""),
     ("system", "scheduler"): (
@@ -170,9 +172,17 @@ class FieldRules(unittest.TestCase):
 
     def test_people_are_chosen_by_name(self):
         """The page offers names, so no text may send anybody away to look for an ID first."""
-        for key in ("JELLYFIN_USER_IDS", "FAVORITES_JELLYFIN_USER_IDS"):
+        for key in ("JELLYFIN_USER_IDS", "FAVORITES_JELLYFIN_USER_IDS", "HISTORY_USERS"):
             self.assertIn("by name", schema.FIELDS[key]["help"], key)
             self.assertNotIn("UUID", schema.FIELDS[key]["help"], key)
+
+    def test_the_old_pages_say_where_the_people_went(self):
+        """A new container starts under Connections, and JELLYFIN_USER_IDS is required but no longer there."""
+        pages = {section["id"]: section for section in schema.SECTIONS}
+        for page in ("taste", "favorites", "connections"):
+            self.assertIn(f"under {pages['people']['title']}", pages[page]["intro"], page)
+        self.assertIn("unlocks seasons", pages["connections"]["intro"])
+        self.assertTrue(schema.FIELDS["JELLYFIN_USER_IDS"]["required"])
 
     def test_a_list_of_names_comes_from_a_route(self):
         named = {key: field["suggest_from"] for key, field in schema.FIELDS.items() if field.get("suggest_from")}
@@ -229,9 +239,8 @@ class WhatThePageIsTold(unittest.TestCase):
             self.assertTrue(section["fields"] or section["panels"], f"{section['id']} is empty")
             for name in ("nav", "title", "intro"):
                 self.assertTrue(section[name], section["id"])
-        # The household has no page yet, so nobody should see its heading.
         groups = [g["id"] if isinstance(g, dict) else g[0] for g in config["groups"]]
-        self.assertEqual(groups, ["overview", "picked", "stays", "system"])
+        self.assertEqual(groups, ["overview", "picked", "stays", "household", "system"])
         self.assertLessEqual({part["page"] for part in config["features"]}, set(shown))
 
 
@@ -282,7 +291,7 @@ class Files(unittest.TestCase):
         self.assertEqual(len(named), len(set(named)))
         self.assertEqual({s["id"]: s["panels"] for s in schema.SECTIONS if s.get("panels")},
                          {"overview": ["status"], "favorites": ["keep"], "estimator": ["estimator"], "trakt": ["trakt"],
-                          "cascade": ["shows"], "downloads": ["queue"]})
+                          "cascade": ["shows"], "downloads": ["queue"], "people": ["people"]})
         drawn = [name for code in self.code().values() for name in re.findall(r"""App\.panel\(\s*["']([^"']+)""", code)]
         self.assertEqual(sorted(drawn), sorted(named))
         self.assertLessEqual(set(named), panel_modules())

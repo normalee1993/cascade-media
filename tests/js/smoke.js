@@ -6,6 +6,7 @@
 const TRAKT = "Cascade Media uses Trakt but is not endorsed or certified by Trakt";
 const TMDB = "This product uses the TMDB API but is not endorsed or certified by TMDB.";
 const SAYS = { on: "Live. It changes things by itself.", "dry-run": "Dry run. It only lists what it would do. Nothing is changed.", off: "Off. It does nothing." };
+const OWN = "Live. It only writes to its own database.", says = (part) => (part.own && part.mode === "on" ? OWN : SAYS[part.mode]);
 const WORD = { on: "Live", "dry-run": "Dry run", off: "Off" };
 const DOWN = new Error("connection lost");
 
@@ -65,6 +66,8 @@ const back = (b) => b.button(/^(cancel|keep holding them|close|no|not now|keep t
 const saveBarOpen = (b) => { const bar = b.$("#savebar"); return !!bar && isShown(bar) && !!b.button(/^save/i, bar); };
 const save = async (b) => { const before = posts(b, "/api/config").length; await b.press(b.$("#btn-save")); return posts(b, "/api/config").slice(before).map((r) => r.body); };
 const control = (b, key) => b.document.getElementById("f-" + key);
+/** People and viewing log, with the fields for typing IDs open. */
+const goPeople = async (b) => { await go(b, "people"); if (!b.$("#advanced-people").parentNode.open) await b.press(b.$("#advanced-people")); };
 
 // -- the storage estimator
 const INPUTS = "/api/estimate/inputs", REFRESH = "/api/estimate/refresh", pendingOf = (values) => JSON.stringify(Object.entries(values).sort());
@@ -83,6 +86,24 @@ async function estimator(answer, job, read, first) {
   await go(b, "estimator");
   return b;
 }
+
+// -- people and viewing log
+const GONE = "0dd00000000000000000000000000009";   // no account of Jellyfin
+/** The open page with these saved settings and numbers of the log. */
+async function openPeople(scene, settings = {}, numbers = {}, more = {}) {
+  const cfg = config(scene);
+  for (const [key, value] of Object.entries(settings)) Object.assign(fieldOf(cfg, key), { value, is_set: value !== "" });
+  const b = await open(server(scene, { "/api/config": [200, cfg], "/api/people": [200, { recording: true, playing_now: 0, people: {}, trakt: null, job: { state: "idle" }, ...numbers }], ...more }));
+  await go(b, "people");
+  return b;
+}
+const personRows = (b) => b.all("#panel-people tbody tr").filter(isShown).map((row) => {
+  const cells = row.querySelectorAll("td");
+  return { name: b.text(cells[0]), on: cells.slice(1, 4).map((cell) => (cell.querySelector("input").checked ? "1" : "0")).join(""), rest: cells.slice(4).map((cell) => b.text(cell)).join(" ") };
+});
+/** "Anna 101": the first word of the name, then the three ticks. */
+const ticks = (b) => personRows(b).map((row) => `${row.name.split(" ")[0]} ${row.on}`).join();
+const tickBox = (b, key, id) => b.document.getElementById(`people-${key}-${encodeURIComponent(id)}`);
 
 /** The words of the page itself, without the names and explanations of settings. */
 function ownWords(b, cfg) {
@@ -136,7 +157,7 @@ const tests = {
         const all = b.text(main(b), true);
         for (const field of page.fields) check(`${where}: ${field.key} is there`, all.includes(field.label));
         for (const part of cfg.features.filter((f) => f.page === page.id)) {
-          check(`${where}: says whether "${part.id}" is live`, text.includes(SAYS[part.mode]), text);
+          check(`${where}: says whether "${part.id}" is live`, text.includes(says(part)), text);
           check(`${where}: names the part "${part.id}"`, text.includes(part.title));
         }
         const whole = b.text();
@@ -519,7 +540,7 @@ const tests = {
   },
 
   async "a panel that fails says so"() {
-    const names = { overview: "/api/overview", favorites: "/api/keep", trakt: "/api/trakt", downloads: "/api/queue", estimator: "/api/estimate/inputs" };
+    const names = { overview: "/api/overview", favorites: "/api/keep", trakt: "/api/trakt", downloads: "/api/queue", estimator: "/api/estimate/inputs", people: "/api/people" };
     for (const [page, path] of Object.entries(names)) {
       for (const [how, failure, says] of [["error", [500, { error: "Something went wrong on the server." }], "Something went wrong on the server."],
         ["lost", DOWN, "didn't answer"], ["no text", [502, null], "502"]]) {
@@ -541,8 +562,8 @@ const tests = {
   async "names that can't be read"() {
     const lost = { "/api/lookup/people": () => [502, { error: "Jellyfin didn't answer. Check it under Connections." }], "/api/lookup/profiles": () => DOWN };
     const b = await open(server("demo", lost));
-    await go(b, "favorites");
-    for (const [key, text] of [["FAVORITES_JELLYFIN_USER_IDS", NAMES.ANNA], ["FAVORITES_TO_PROFILE", NAMES.PROFILES[1]]]) {
+    for (const [key, text] of [["FAVORITES_TO_PROFILE", NAMES.PROFILES[1]], ["FAVORITES_JELLYFIN_USER_IDS", NAMES.ANNA]]) {
+      await (key === "FAVORITES_TO_PROFILE" ? go(b, "favorites") : goPeople(b));
       const el = control(b, key);
       if (!check(`${key}: a plain text field with the saved value`, el && el.localName === "input" && el.value === text && !el._off, el && el.localName)) continue;
       await b.type(el, "typed-by-hand");
@@ -583,26 +604,30 @@ const tests = {
     for (const [how, failure] of [["error", [502, { error: "Jellyfin didn't answer." }]], ["lost", DOWN], ["empty", [200, { items: [] }]]]) {
       const answer = server("demo", { "/api/lookup/people": () => failure, "/api/lookup/profiles": () => failure }), b = await open(answer);
       const asked = () => b.requests.filter((r) => r.path.startsWith("/api/lookup/")).length;
-      await go(b, "favorites");
-      await b.tick(10000);
-      check(`${how}: not again and again`, asked() === 2 && /You can type here instead/.test(seen(b)), asked());
+      for (const [page, already] of [["favorites", 0], ["people", 1]]) {
+        await go(b, page);
+        await b.tick(10000);
+        check(`${how}: ${page}: not again and again`, asked() === already + 1 && /You can type here instead/.test(seen(b)), asked());
+      }
       for (const path of ["/api/lookup/people", "/api/lookup/profiles"]) answer.answers[path] = FIXTURES.demo[path];
-      await go(b, "alerts");
       await go(b, "favorites");
-      check(`${how}: but when the page opens again`, asked() === 4 && seen(b).includes("Anna Example") && control(b, "FAVORITES_TO_PROFILE").localName === "select", asked());
+      check(`${how}: but when the page opens again`, asked() === 3 && control(b, "FAVORITES_TO_PROFILE").localName === "select", asked());
+      await go(b, "people");
+      check(`${how}: the people too`, asked() === 4 && seen(b).includes("Anna Example") && control(b, "AI_PROFILE_JELLYFIN_USER").localName === "select", asked());
     }
   },
 
   async "names instead of numbers"() {
     const b = await open(server("demo"));
-    await go(b, "favorites");
-    const chip = (name) => main(b).querySelectorAll("button, label").find((e) => isShown(e) && b.text(e).includes(name));
+    await goPeople(b);
+    const chip = (name) => b.$("#row-FAVORITES_JELLYFIN_USER_IDS").querySelectorAll("button, label").find((e) => isShown(e) && b.text(e).includes(name));
     const on = (el) => el.getAttribute("aria-pressed") === "true" || el.getAttribute("aria-checked") === "true" || !!el.querySelector("input:checked");
     if (check("people have names", chip("Anna Example") && chip("Ben Example"))) {
       check("who is chosen", on(chip("Anna Example")) && !on(chip("Ben Example")));
       await b.press(chip("Ben Example"));
       check("choose one more", on(chip("Ben Example")) && saveBarOpen(b));
     }
+    await go(b, "favorites");
     const select = control(b, "FAVORITES_FROM_PROFILE");
     if (check("film profiles are a list", select && select.localName === "select", select && select.localName)) {
       check("the saved profile is chosen", select.value === NAMES.PROFILES[0], select.value);
@@ -617,9 +642,10 @@ const tests = {
     fieldOf(cfg, "FAVORITES_FROM_PROFILE").value = "Renamed in Radarr";
     const c = await open(server("demo", { "/api/config": [200, cfg] }));
     await go(c, "favorites");
-    check("an unknown name is no change", !saveBarOpen(c));
     check("an unknown profile stays visible", control(c, "FAVORITES_FROM_PROFILE").value === "Renamed in Radarr", control(c, "FAVORITES_FROM_PROFILE").value);
-    const ben = main(c).querySelectorAll("button, label").find((e) => isShown(e) && c.text(e).includes("Ben Example"));
+    await goPeople(c);
+    check("an unknown name is no change", !saveBarOpen(c));
+    const ben = c.$("#row-FAVORITES_JELLYFIN_USER_IDS").querySelectorAll("button, label").find((e) => isShown(e) && c.text(e).includes("Ben Example"));
     if (ben) {
       await c.press(ben);
       const [kept] = await save(c);
@@ -635,10 +661,9 @@ const tests = {
     const b = await open(server("demo", { "/api/config": [200, cfg] }));
     const chips = (key) => b.document.getElementById("row-" + key).querySelectorAll(".chip").filter(isShown);
     const pressed = (key) => chips(key).filter((c) => c.getAttribute("aria-pressed") === "true").map((c) => b.text(c));
-    await go(b, "favorites");
+    await goPeople(b);
     check("an ID with dashes is that person", pressed("FAVORITES_JELLYFIN_USER_IDS").join() === "Anna Example" && chips("FAVORITES_JELLYFIN_USER_IDS").length === 2,
       chips("FAVORITES_JELLYFIN_USER_IDS").map((c) => b.text(c)));
-    await go(b, "connections");
     const all = () => chips("JELLYFIN_USER_IDS").map((c) => b.text(c));
     check("nobody looks chosen", !pressed("JELLYFIN_USER_IDS").length, pressed("JELLYFIN_USER_IDS"));
     check("and why", all().includes("Ben Example (not an ID, take it out)") && all().includes("user_uuid_1 (not an ID, take it out)"), all());
@@ -650,7 +675,6 @@ const tests = {
     check("they can be taken out", all().join() === "Anna Example,Ben Example" && pressed("JELLYFIN_USER_IDS").join() === "Ben Example", all());
     const [sent] = await save(b);
     check("the ID is saved instead", sent && sent.set.JELLYFIN_USER_IDS === NAMES.BEN, JSON.stringify(sent));
-    await go(b, "taste");
     const select = control(b, "AI_PROFILE_JELLYFIN_USER");
     check("here a name is as good as an ID", b.text(select.options.find((o) => o.value === select.value), true) === "Ben Example", select.value);
   },
@@ -661,10 +685,11 @@ const tests = {
     const asked = () => b.requests.filter((r) => r.path.startsWith("/api/lookup/")).length;
     for (const text of ["r", "ra", "rad", "rada", "radar", "radarr", "prof", "jellyfin"]) await b.type(b.$("#search"), text);
     check("every letter waits for the same answer", asked() === 2, asked());
-    await go(b, "favorites");
-    await b.press(control(b, "FAVORITES_ENABLED"));
+    await go(b, "people");
+    check("so does the panel", asked() === 2, asked());
+    await b.type(control(b, "AI_PROFILE_JELLYFIN_USER"), "New Name");
     await save(b);   // the address of the service may have changed with it
-    check("after a save it asks again", asked() === 4, asked());
+    check("after a save it asks again, once", asked() === 3, asked());
     const list = (name) => [200, { items: [{ value: NAMES.ANNA, label: name }] }];
     const [oldPeople, oldProfiles, ...fresh] = waiting;
     fresh.forEach((done) => done(list("New Name")));
@@ -673,8 +698,8 @@ const tests = {
     oldProfiles(list("Old Name"));
     await b.settle();
     await go(b, "alerts");
-    await go(b, "favorites");
-    check("a late answer from before is not kept", seen(b).includes("New Name") && !seen(b).includes("Old Name") && asked() === 4, seen(b));
+    await go(b, "people");
+    check("a late answer from before is not kept", seen(b).includes("New Name") && !seen(b).includes("Old Name") && asked() === 3, `${asked()} ${seen(b)}`);
   },
 
   async "back to the first address"() {
@@ -733,6 +758,67 @@ const tests = {
     check("the focus stays where someone types", b.document.activeElement === control(b, "RUN_INTERVAL_MINUTES"), b.document.activeElement.id);
     const [sent] = await save(b);
     check("and is saved next", sent && sent.set.RUN_INTERVAL_MINUTES === "25", JSON.stringify(sent));
+  },
+
+  async "taken back while it saves"() {
+    for (const works of [true, false]) {
+      let done = null;
+      const answer = server("empty"), plain = (request) => { delete answer.answers["POST /api/config"]; return answer(request); };
+      answer.answers["POST /api/config"] = (request) => new Promise((go) => { done = () => go(works ? plain(request) : [500, { error: "no" }]); });
+      const b = await open(answer);
+      await go(b, "scheduler");
+      const before = control(b, "RUN_INTERVAL_MINUTES").value;
+      await b.type(control(b, "RUN_INTERVAL_MINUTES"), "20");
+      await b.press(b.$("#btn-save"));
+      await b.type(control(b, "RUN_INTERVAL_MINUTES"), before);
+      done();
+      await b.settle();
+      check("the last wish is shown", control(b, "RUN_INTERVAL_MINUTES").value === before, control(b, "RUN_INTERVAL_MINUTES").value);
+      check(works ? "and waits to be saved" : "nothing was saved, so nothing is left", saveBarOpen(b) === works);
+      if (works) {
+        const [sent] = await save(b);
+        check("and goes out", sent && [sent.set.RUN_INTERVAL_MINUTES, ...(sent.reset || [])].includes(before), JSON.stringify(sent));
+      }
+    }
+  },
+
+  async "undone while it saves"() {
+    const K = "RUN_INTERVAL_MINUTES";
+    const scene = async (works, cfg, page) => {
+      const answer = server("empty", cfg ? { "/api/config": [200, cfg] } : {}), it = {};
+      const plain = (request) => { delete answer.answers["POST /api/config"]; return answer(request); };
+      answer.answers["POST /api/config"] = (request) => new Promise((go) => { it.done = () => go(works ? plain(request) : [400, { errors: {} }]); });
+      it.b = await open(answer);
+      await go(it.b, page);
+      return it;
+    };
+    for (const works of [true, false]) for (const how of ["undo", "discard"]) for (const from of ["default", "gui"]) {
+      const cfg = config("empty"), what = `${how}, ${from}, ${works ? "saved" : "refused"}`;
+      if (from === "gui") Object.assign(fieldOf(cfg, K), { source: "gui", value: "33", is_set: true });
+      const it = await scene(works, cfg, "scheduler"), b = it.b, before = control(b, K).value;
+      await b.type(control(b, K), "20");
+      await b.press(b.$("#btn-save"));
+      await b.press(b.$(how === "undo" ? "#undo-" + K : "#btn-discard"));
+      it.done();
+      await b.settle();
+      check(`${what}: the old value is wanted`, saveBarOpen(b) === works);
+      if (!works) { check(`${what}: and still there`, control(b, K).value === before, control(b, K).value); continue; }
+      const [sent] = await save(b);
+      check(`${what}: and goes out`, sent && (from === "gui" ? sent.set[K] === "33" : (sent.reset || []).includes(K)), JSON.stringify(sent));
+    }
+    for (const works of [true, false]) {
+      const cfg = config("empty"), secret = cfg.sections.flatMap((s) => s.fields.map((f) => [s.id, f])).find(([, f]) => f.key === "SONARR_API_KEY");
+      Object.assign(secret[1], { source: "gui", value: "", is_set: true });
+      const it = await scene(works, cfg, secret[0]), b = it.b, key = secret[1].key;
+      await b.type(control(b, key), "a-new-key");
+      await b.press(b.$("#btn-save"));
+      await b.press(b.document.getElementById("row-" + key).querySelectorAll("button").find((x) => b.text(x) === "Clear"));
+      it.done();
+      await b.settle();
+      check("a key that was cleared meanwhile is still to be cleared", saveBarOpen(b));
+      const [sent] = await save(b);
+      check("and that goes out", sent && sent.set[key] === "", JSON.stringify(sent));
+    }
   },
 
   async "values as the program reads them"() {
@@ -1530,6 +1616,222 @@ const tests = {
     old.width = 300;
     old.own.dispatchEvent(new Event_("resize"));
     check("an older browser draws it again too", old.$(".chart-picture").getAttribute("width") === "300" && !old.errors.length, old.errors[0]);
+  },
+
+  async "who counts for what"() {
+    const hour = 3600000, at = (ago) => new Date(Date.now() - ago).toISOString();
+    const b = await openPeople("live", {}, { people: { [NAMES.ANNA]: { plays: 1434, last_play: at(hour) }, [GONE]: { plays: 2, last_play: null } }, playing_now: 1 });
+    check("a column for each question", b.all("#panel-people th").map((e) => b.text(e)).join() === "Person,Watching unlocks seasons,Hearts keep titles,History counts for the picks,Recorded plays,Last one", b.all("#panel-people th").map((e) => b.text(e)));
+    check("one line per account, and one for plays of nobody we know", personRows(b).map((r) => r.name).join() === "Anna Example,Ben Example,Unknown person (…000009)", personRows(b).map((r) => r.name));
+    check("the ticks are the settings", ticks(b) === "Anna 111,Ben 101,Unknown 000", ticks(b));
+    check("the plays and the last one", /^1,434 (today|yesterday), /.test(personRows(b)[0].rest) && personRows(b)[1].rest === "none –" && personRows(b)[2].rest === "2 –", personRows(b).map((r) => r.rest));
+    check("what is going on", seen(b).includes("Recording. 1 play is going on right now."), seen(b));
+    check("what to ask them", seen(b).includes("Ask them first: once the weekly picks are on, their history goes to the AI provider you chose."), seen(b));
+    check("every tick says whose and what", b.all("#panel-people input").every((e) => /^(Anna|Ben|Unknown) .*: (Watching|Hearts|History) /.test(e.labels.map((l) => b.text(l, true)).join())), b.all("#panel-people input").map((e) => e.labels.map((l) => b.text(l, true)).join()));
+    check("looking is no change", !saveBarOpen(b) && !posts(b).length);
+
+    const box = tickBox(b, "HISTORY_USERS", NAMES.BEN), table = b.$("#panel-people table");
+    await b.press(box);
+    check("a tick changes the field below", control(b, "HISTORY_USERS").value === NAMES.ANNA && saveBarOpen(b) && !posts(b).length, control(b, "HISTORY_USERS").value);
+    check("the same table, and the focus stays", b.$("#panel-people table") === table && b.document.activeElement === box, b.document.activeElement.id);
+    await b.press(box);
+    check("there and back is no change", !saveBarOpen(b) && ticks(b) === "Anna 111,Ben 101,Unknown 000", ticks(b));
+    await b.press(box);
+    b.answer.answers["/api/people"][1].people[NAMES.BEN] = { plays: 1, last_play: at(0) };
+    await b.tick(61000);
+    check("new numbers come by themselves", /^1 (today|yesterday|\d)/.test(personRows(b)[1].rest), personRows(b)[1].rest);
+    check("without touching what is not saved", b.document.activeElement === box && !box.checked && tickBox(b, "HISTORY_USERS", NAMES.BEN) === box);
+    await b.press(b.$("#advanced-people"));
+    const typed = control(b, "JELLYFIN_USER_IDS");
+    await b.press(b.$("#row-JELLYFIN_USER_IDS").querySelectorAll(".chip").find((c) => b.text(c) === "Ben Example"));
+    check("a change below moves the tick", ticks(b) === "Anna 111,Ben 000,Unknown 000", ticks(b));
+    check("and is the same field", control(b, "JELLYFIN_USER_IDS") === typed);
+    const [sent] = await save(b);
+    check("both are saved, nothing else", sent && JSON.stringify(sent) === JSON.stringify({ set: { HISTORY_USERS: NAMES.ANNA, JELLYFIN_USER_IDS: NAMES.ANNA }, reset: [] }), JSON.stringify(sent));
+    check("and stay ticked", ticks(b) === "Anna 111,Ben 000,Unknown 000", ticks(b));
+    await b.press(tickBox(b, "JELLYFIN_USER_IDS", NAMES.ANNA));
+    check("nobody in the first column", seen(b).includes("Nobody's watching unlocks seasons yet"), seen(b));
+    await b.press(b.$("#btn-discard"));
+    check("Discard takes it back", ticks(b) === "Anna 111,Ben 000,Unknown 000" && !/unlocks seasons yet/.test(seen(b)), ticks(b));
+    noNonsense(b, "people");
+    namesAndIds(b, "people");
+    check("no script error", !b.errors.length, b.errors[0]);
+  },
+
+  async "whose hearts count"() {
+    const b = await openPeople("live", { FAVORITES_JELLYFIN_USER_IDS: "" }), hearts = (who) => tickBox(b, "FAVORITES_JELLYFIN_USER_IDS", who), value = () => control(b, "FAVORITES_JELLYFIN_USER_IDS").value;
+    const follows = () => /until you tick somebody else, the hearts of everybody/.test(seen(b));
+    check("nothing chosen is the first column", ticks(b) === "Anna 111,Ben 111" && follows(), ticks(b));
+    await b.press(tickBox(b, "JELLYFIN_USER_IDS", NAMES.BEN));
+    check("and follows it", ticks(b) === "Anna 111,Ben 001" && value() === "", ticks(b));
+    await b.press(hearts(NAMES.BEN));
+    check("one more: now the list is written out", value() === `${NAMES.ANNA},${NAMES.BEN}` && ticks(b) === "Anna 111,Ben 011" && !follows(), value());
+    await b.press(hearts(NAMES.BEN));
+    check("back to the first column is no change", value() === "" && follows() && b.text(b.$("#savebar-text")) === "1 unsaved change", b.text(b.$("#savebar-text")));
+    await b.press(hearts(NAMES.ANNA));
+    check("the last heart can't be taken off", hearts(NAMES.ANNA).checked && value() === "" && ticks(b) === "Anna 111,Ben 001", ticks(b));
+    check("and why", seen(b).includes("One heart has to stay ticked") && !follows(), seen(b));
+    check("it is read out", b.all('#panel-people [role="status"]').some((e) => b.text(e, true) === "One heart has to stay ticked."));
+    check("the focus stays", b.document.activeElement === hearts(NAMES.ANNA));
+    await b.press(hearts(NAMES.BEN));
+    await b.press(hearts(NAMES.ANNA));
+    check("after somebody else is ticked it works", value() === NAMES.BEN && ticks(b) === "Anna 101,Ben 011" && !/One heart has to/.test(seen(b)), value());
+    await b.press(hearts(NAMES.BEN));
+    check("nor the last of a list of its own", hearts(NAMES.BEN).checked && value() === NAMES.BEN, value());
+    await b.press(b.$("#people-hearts-off"));
+    check("where hearts are switched off", b.text(b.$("h1")) === "Keeping titles" && b.document.activeElement === control(b, "FAVORITES_ENABLED"), b.document.activeElement.id);
+    await go(b, "people");
+    check("the message goes with the page", !/One heart has to/.test(seen(b)));
+    const [sent] = await save(b);
+    check("what is saved", sent && JSON.stringify(Object.entries(sent.set).sort()) === pendingOf({ JELLYFIN_USER_IDS: NAMES.ANNA, FAVORITES_JELLYFIN_USER_IDS: NAMES.BEN }), JSON.stringify(sent));
+
+    const none = await openPeople("live", { FAVORITES_JELLYFIN_USER_IDS: NAMES.BEN, JELLYFIN_USER_IDS: "" });
+    await none.press(tickBox(none, "FAVORITES_JELLYFIN_USER_IDS", NAMES.BEN));
+    check("with an empty first column the last one may go", ticks(none) === "Anna 001,Ben 001" && !/One heart has to/.test(seen(none)), ticks(none));
+    const back = await openPeople("live", { FAVORITES_JELLYFIN_USER_IDS: "" });
+    await back.press(tickBox(back, "JELLYFIN_USER_IDS", NAMES.BEN));
+    await back.press(tickBox(back, "FAVORITES_JELLYFIN_USER_IDS", NAMES.ANNA));
+    const told = /One heart has to/.test(seen(back));
+    await back.press(back.$("#btn-discard"));
+    check("Discard takes the message back too", told && !/One heart has to/.test(seen(back)), seen(back));
+    for (const one of [b, none, back]) check("no script error", !one.errors.length, one.errors[0]);
+  },
+
+  async "people as they were typed"() {
+    const dashed = NAMES.ANNA.replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-").toUpperCase(), odd = "0DD00000-0000-0000-0000-000000000008";
+    const b = await openPeople("live", { JELLYFIN_USER_IDS: `${dashed}, ${odd}`, HISTORY_USERS: `${GONE},Ben Example` }), value = (key) => control(b, key).value;
+    check("dashes and capitals are the same person", ticks(b) === "Anna 110,Ben 000,Unknown 100,Unknown 001,Ben 001", ticks(b));
+    check("nobody by that ID, and no ID", personRows(b).slice(2).map((r) => r.name).join() === "Unknown person (…000008),Unknown person (…000009),Ben Example (not an ID, so it does nothing)", personRows(b).map((r) => r.name));
+    await b.press(tickBox(b, "JELLYFIN_USER_IDS", NAMES.BEN));
+    check("the others stay as they were written", value("JELLYFIN_USER_IDS") === `${dashed},${odd},${NAMES.BEN}`, value("JELLYFIN_USER_IDS"));
+    await b.press(tickBox(b, "JELLYFIN_USER_IDS", NAMES.ANNA));
+    check("one press takes the other spelling out", value("JELLYFIN_USER_IDS") === `${odd},${NAMES.BEN}` && !tickBox(b, "JELLYFIN_USER_IDS", NAMES.ANNA).checked, value("JELLYFIN_USER_IDS"));
+    await b.press(tickBox(b, "JELLYFIN_USER_IDS", NAMES.ANNA));
+    await b.press(tickBox(b, "JELLYFIN_USER_IDS", NAMES.BEN));
+    check("back again is no change", !saveBarOpen(b), value("JELLYFIN_USER_IDS"));
+    const gone = tickBox(b, "HISTORY_USERS", GONE);
+    await b.press(gone);
+    check("an unknown person can be taken out", value("HISTORY_USERS") === "Ben Example" && ticks(b).endsWith("Unknown 000,Ben 001"), value("HISTORY_USERS"));
+    check("and stays in sight until it is saved", b.document.activeElement === gone && !gone.checked);
+    await b.press(gone);
+    check("so it can be put back", ticks(b).endsWith("Unknown 001,Ben 001") && !saveBarOpen(b), value("HISTORY_USERS"));
+    await b.press(gone);
+    await b.press(tickBox(b, "HISTORY_USERS", "ben example"));
+    const [sent] = await save(b);
+    check("only that is saved", sent && JSON.stringify(sent.set) === '{"HISTORY_USERS":""}', JSON.stringify(sent));
+    check("then the lines go", personRows(b).map((r) => r.name).join() === "Anna Example,Ben Example,Unknown person (…000008)", personRows(b).map((r) => r.name));
+    check("no script error", !b.errors.length, b.errors[0]);
+  },
+
+  async "people without Jellyfin"() {
+    const failure = [502, { error: "Jellyfin didn't answer. Check it under Connections." }], b = await openPeople("live", {}, { people: { [NAMES.ANNA]: { plays: 3, last_play: null } } }, { "/api/lookup/people": () => failure });
+    check("says so", seen(b).includes("Jellyfin didn't answer. Check it under Connections. Without the names nobody can be ticked here."), seen(b));
+    check("nobody is called unknown", !personRows(b).length && !/Unknown person/.test(seen(b)) && !/Loading the names…/.test(b.text(b.$("#panel-people"))), seen(b));
+    check("the rest is there", seen(b).includes("Recording. Nothing is playing right now.") && seen(b).includes("Copy of the Trakt history"));
+    await b.press(b.$("#people-type"));
+    check("the way to the fields", b.document.activeElement === control(b, "JELLYFIN_USER_IDS") && !control(b, "JELLYFIN_USER_IDS")._off, b.document.activeElement.id);
+    await b.type(control(b, "JELLYFIN_USER_IDS"), NAMES.BEN);
+    await b.type(control(b, "FAVORITES_JELLYFIN_USER_IDS"), "");
+    const before = b.requests.filter((r) => r.path === "/api/lookup/people").length;
+    await b.tick(59000);
+    check("not asked again and again", b.requests.filter((r) => r.path === "/api/lookup/people").length === before, before);
+    b.$("#people-type").focus();
+    b.answer.answers["/api/lookup/people"] = copy(FIXTURES.live["/api/lookup/people"]);
+    await b.tick(2000);
+    check("then the table comes by itself", ticks(b) === "Anna 001,Ben 111" && !/Without the names/.test(seen(b)), ticks(b));
+    check("and the focus is not lost with the button", b.document.activeElement.id === "panel-people-title", b.document.activeElement.id);
+    b.answer.answers["/api/lookup/people"] = failure;
+    await save(b);
+    check("later the names stay, with the fault", personRows(b).length === 2 && seen(b).includes("Jellyfin didn't answer.") && !/Without the names/.test(seen(b)), seen(b));
+    await b.press(b.$("#people-connections"));
+    check("the way to the address", b.text(b.$("h1")) === "Connections" && b.document.activeElement === control(b, "JELLYFIN_URL"));
+    check("no script error", !b.errors.length, b.errors[0]);
+
+    let come = null;
+    const slow = await openPeople("live", {}, {}, { "/api/lookup/people": () => new Promise((done) => { come = done; }) });
+    check("while they are on their way", /Loading the names…/.test(slow.text(slow.$("#panel-people"))) && !personRows(slow).length);
+    come(copy(FIXTURES.live["/api/lookup/people"]));
+    await slow.settle();
+    check("they arrive", ticks(slow) === "Anna 111,Ben 101" && !/Loading/.test(slow.text(slow.$("#panel-people"))), ticks(slow));
+    noNonsense(slow, "late names");
+  },
+
+  async "a new container leads to the people"() {
+    const answer = server("empty"), b = await open(answer), entry = () => b.text(b.$("#nav-people"), true);
+    check("the menu has a sign on every page", /!/.test(entry()) && /needs attention/.test(b.text(menu(b).options.find((o) => o.value === "people"), true)), entry());
+    await go(b, "connections");
+    check("the page of the services says where to go on", /choose under People and viewing log whose watching unlocks seasons/.test(seen(b)), seen(b));
+    await go(b, "people");
+    check("without Jellyfin: what comes first", seen(b).includes("Jellyfin is not set up yet. Fill in its URL and key under Connections.") && b.$("#people-connections") && !b.$("#people-connections")._off, seen(b));
+    answer.answers["/api/lookup/people"] = copy(FIXTURES.live["/api/lookup/people"]);
+    await go(b, "connections");
+    await b.type(control(b, "JELLYFIN_URL"), "http://jellyfin.example:8096");
+    await save(b);
+    await go(b, "people");
+    check("then the people are there, and what is missing", ticks(b) === "Anna 000,Ben 000" && seen(b).includes("Nobody's watching unlocks seasons yet"), seen(b));
+    await b.press(tickBox(b, "JELLYFIN_USER_IDS", NAMES.ANNA));
+    check("their hearts count too", ticks(b) === "Anna 110,Ben 000", ticks(b));
+    check("the sign stays until it is saved", /1 unsaved|!/.test(entry()));
+    const [sent] = await save(b);
+    check("one setting", sent && JSON.stringify(sent.set) === JSON.stringify({ JELLYFIN_USER_IDS: NAMES.ANNA }), JSON.stringify(sent));
+    check("then the sign goes", !/!/.test(entry()) && !/unlocks seasons yet/.test(seen(b)), entry());
+    check("no script error", !b.errors.length, b.errors[0]);
+    const done = await open(server("live"));
+    check("no sign where it is set up", !/!/.test(done.text(done.$("#nav-people"), true)));
+    const asked = () => done.requests.filter((r) => r.path === "/api/people").length;
+    await done.tick(300000);
+    check("and other pages do not keep asking", asked() === 1, asked());
+  },
+
+  async "the copy of the Trakt history"() {
+    const TRAKT = { person: NAMES.ANNA, plays: 11040, bulk: 8109, from: "2015-02-03T12:00:00+00:00", to: "2026-12-20T12:00:00+00:00", read_at: new Date(Date.now() - 7200000).toISOString() };
+    const button = (b) => b.$("#people-copy"), text = (b) => b.text(b.$("#panel-people"));
+    let b = await openPeople("live", {}, { trakt: TRAKT });
+    check("how many, from when to when, and how fresh", text(b).includes("11,040 plays of Anna Example, from 3 February 2015 to 20 December 2026. Last read 2 hours ago."), text(b));
+    check("what a marked list is", text(b).includes("8,109 of them were imported or marked in one go. They count as seen, but their date means nothing."), text(b));
+    check("the button", b.text(button(b)) === "Copy Trakt history again" && !button(b)._off);
+    const now = b.answer.answers["/api/people"][1], job = (more) => { now.job = { state: "running", phase: "Reading Trakt", done: null, total: null, result: null, error: null, ...more }; return [200, copy(now)]; };
+    b.answer.answers["POST /api/people/trakt"] = () => job();
+    await b.press(button(b));
+    check("it is on its way", posts(b, "/api/people/trakt").length === 1 && b.text(button(b)) === "Copying…" && text(b).includes("Reading Trakt…") && b.document.activeElement === button(b), text(b));
+    await b.press(button(b));
+    check("a second press does nothing", posts(b).length === 1, posts(b).length);
+    job({ done: 12, total: 45 });
+    await b.tick(2000);
+    check("how far", text(b).includes("Reading Trakt (12 of 45)…"), text(b));
+    job({ state: "done", result: { read: 11050, new: 10, gone: 3, known: 11040 } });
+    now.trakt = { ...TRAKT, plays: 11047, read_at: new Date(b.now).toISOString() };
+    await b.tick(2000);
+    check("what came of it", text(b).includes("Copied: 10 new plays, and 3 no longer on Trakt.") && text(b).includes("11,047 plays") && b.text(button(b)) === "Copy Trakt history again", text(b));
+    check("and it is read out", b.all('#panel-people [role="status"]').some((e) => /^Copied: 10 new plays/.test(b.text(e, true))));
+    await go(b, "alerts");
+    await go(b, "people");
+    check("old news is gone the next time", !/Copied:/.test(text(b)), text(b));
+    for (const [how, more, says, red] of [["nothing was changed", { state: "done", result: null }, "Nothing was changed.", false], ["a fault", { state: "error", error: "Trakt didn't answer." }, "Trakt didn't answer.", true]]) {
+      b.answer.answers["POST /api/people/trakt"] = () => job(more);
+      await b.press(button(b));
+      check(`${how}: says so`, b.all("#panel-people p").some((e) => isShown(e) && b.text(e).startsWith(says) && e.classList.contains("msg-err") === red), text(b));
+    }
+    b.answer.answers["POST /api/people/trakt"] = () => [409, { error: "Something else is still running." }];
+    await b.press(button(b));
+    check("a refusal", b.all("#panel-people .msg-err").some((e) => isShown(e) && b.text(e) === "Something else is still running.") && b.text(button(b)) !== "Copying…", text(b));
+    noNonsense(b, "the copy");
+    check("no script error", !b.errors.length, b.errors[0]);
+
+    b = await openPeople("live");
+    check("nothing yet", text(b).includes("Nothing has been copied yet. Once Trakt is connected, it comes by itself within an hour, or now with the button.") && b.text(button(b)) === "Copy Trakt history now", text(b));
+    b = await openPeople("live", { AI_PROFILE_JELLYFIN_USER: "" });
+    check("nobody's account", text(b).includes("Choose below whose Trakt account this is and save.") && button(b)._off && !/Nothing has been copied/.test(text(b)), text(b));
+    for (const [saved, ids] of [["ben example", NAMES.ANNA], [NAMES.BEN, ""]]) {
+      b = await openPeople("live", { AI_PROFILE_JELLYFIN_USER: saved, HISTORY_USERS: ids }, { trakt: { ...TRAKT, person: NAMES.BEN, read_at: null }, recording: ids !== "" });
+      check(`${saved}: is not recorded`, text(b).includes(`copied as soon as Ben Example has a saved tick under "History counts for the picks".`) && button(b)._off, text(b));
+      check(`${saved}: what is there stays in sight`, text(b).includes("11,040 plays of Ben Example") && text(b).includes("It has not been read completely yet."), text(b));
+      check(`${saved}: whether anybody is recorded`, text(b).includes("Nobody is recorded right now.") === (ids === ""), text(b));
+    }
+    await b.press(tickBox(b, "HISTORY_USERS", NAMES.BEN));
+    check("a tick alone is not enough", button(b)._off);
+    await save(b);
+    check("saved it is", !button(b)._off, text(b));
   },
 
   async "asking without end"() {

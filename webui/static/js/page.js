@@ -114,11 +114,12 @@
     "dry-run": ["Dry run.", " It only lists what it would do. Nothing is changed."],
     off: ["Off.", " It does nothing."],
   };
+  const OWN = ["Live.", " It only writes to its own database."];   // features.py, "own"
 
   function renderStrip(section) {
     const parts = section ? features().filter((f) => f.page === section.id) : [];
     const lines = parts.map((f) => {
-      const [word, rest] = SAYS[f.mode] || ["Unknown.", " Reload the page to look again."];
+      const [word, rest] = (f.own && f.mode === "on" && OWN) || SAYS[f.mode] || ["Unknown.", " Reload the page to look again."];
       return h("li", { class: "strip-line " + f.mode }, App.shape((App.MODES[f.mode] || ["off"])[0]),
         h("span", {}, h("span", { class: "strip-part" }, f.title), h("strong", {}, word), rest));
     });
@@ -290,14 +291,28 @@
       if (p.reset) body.reset.push(key); else body.set[key] = p.value;
     }
     $("btn-save").disabled = true;
+    const before = new Map([...sent.keys()].map((key) => [key, App.field(key)]).filter(([, f]) => f)
+      .map(([key, f]) => [key, f.source !== "gui" ? { reset: true } : f.type === "secret" ? null : { value: String(f.value || "") }]));
+    state.saving = sent;
     const res = await App.api("/api/config", body);
+    state.saving = null;
     $("btn-save").disabled = false;
+    const settle = () => {   // changed while it was on its way: compare with what counts now
+      for (const [key, p] of sent) {
+        const now = state.pending.get(key), f = App.field(key);
+        if (now && now !== p && f && f.type !== "secret" && !now.reset) App.setPending(f, now.value);
+      }
+    };
 
     if (res.ok) {
-      for (const [key, p] of sent) if (state.pending.get(key) === p) state.pending.delete(key);  // typed since: still unsaved
+      for (const [key, p] of sent) {
+        if (state.pending.get(key) === p) state.pending.delete(key);   // typed since: still unsaved
+        else if (!state.pending.has(key) && before.get(key)) state.pending.set(key, before.get(key));   // undone since: wants to go back
+      }
       state.errors = {};
       App.forgetNames();   // an address or key may have changed
       useConfig(res.data.config);
+      settle();
       say("ok", waiting().length ? "Saved. Part of it starts after a restart, see the top of the page."
         : "Saved. The new settings count from the next check or nightly search.", 8000);
       App.render();
@@ -307,6 +322,10 @@
       }
       App.reloadPanels();
       return;
+    }
+    if (res.data) {   // without an answer nobody knows what counts now
+      settle();
+      App.changed();
     }
     if (res.data && res.data.errors) {
       state.errors = res.data.errors;

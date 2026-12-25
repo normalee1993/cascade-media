@@ -203,14 +203,12 @@ SECTIONS = [
     },
     {
         "id": "taste", "nav": "picked", "title": "Taste",
-        "intro": "What the AI is told about the taste of the person behind the Trakt account.",
+        "intro": "What the AI is told about the taste of the person behind the Trakt account. "
+                 "You choose that person under People and viewing log.",
         "panels": [], "panels_after": [],
         "fields": [
             F("AI_PROFILE", "Statistical taste profile", "bool", "false",
               help="Adds locally computed taste statistics to the prompt."),
-            F("AI_PROFILE_JELLYFIN_USER", "Whose Trakt account this is", "text", suggest_from=PEOPLE,
-              help="Jellyfin name or ID of the person behind the Trakt sign-in. Their plays feed "
-                   "the taste profile, and a low star takes off only their heart. Empty = nobody."),
             F("AI_PROFILE_HALF_LIFE_DAYS", "Recency half-life (days)", "int", "90", min=1,
               help="A watch this many days ago counts half as much as one today."),
         ],
@@ -258,7 +256,8 @@ SECTIONS = [
         "intro": "A heart in Jellyfin or enough stars on Trakt (or in Infuse) protect a title from "
                  "your cleanup tool, and a film also gets its better copy. With the stars switched "
                  "on, fewer stars or a heart you take off let it go again; the newest one wins. "
-                 "Needs Radarr under Connections.",
+                 "Needs Radarr under Connections. Whose hearts count is under People and viewing "
+                 "log.",
         "panels": ["keep"], "panels_after": [],
         "fields": [
             F("FAVORITES_ENABLED", "Enable favorites job", "bool", "false", restart=True, group=HEARTS,
@@ -267,9 +266,6 @@ SECTIONS = [
               help="Only log what would be done. Turn the job on with this left on first, "
                    "read the log, then switch it off to go live. It also keeps the stars below "
                    "in dry run."),
-            F("FAVORITES_JELLYFIN_USER_IDS", "Whose hearts count", "list", restart=True, group=HEARTS,
-              suggest_from=PEOPLE,
-              help="Choose the people by name. Empty = the same as under Connections."),
             F("FAVORITES_TAG_SERIES", "Tag hearted shows too", "bool", "true", restart=True, group=HEARTS,
               help="Off = movies only. TV quality is never changed either way. A show that stars or "
                    "a removed heart decide about gets the tag in any case."),
@@ -333,9 +329,35 @@ SECTIONS = [
         "panels": ["estimator"], "panels_after": [], "fields": [],
     },
     {
+        "id": "people", "nav": "household", "title": "People and viewing log",
+        "intro": "Whose watching counts for what.",
+        "panels": ["people"], "panels_after": [],
+        "fields": [
+            F("AI_PROFILE_JELLYFIN_USER", "Whose Trakt account this is", "text", suggest_from=PEOPLE,
+              help="Jellyfin name or ID of the person behind the Trakt sign-in. Their plays feed "
+                   "the taste profile, and a low star takes off only their heart. Empty = nobody."),
+            F("JELLYFIN_USER_IDS", "Whose watching unlocks seasons", "list", required=True, restart=True,
+              suggest_from=PEOPLE, advanced=True,
+              help="Save the address and key of Jellyfin under Connections, then choose the people by name. "
+                   "If you type instead, only IDs work, not names: Jellyfin > Dashboard > Users > click a "
+                   "user, the ID is in the page URL."),
+            F("FAVORITES_JELLYFIN_USER_IDS", "Whose hearts count", "list", restart=True, suggest_from=PEOPLE,
+              advanced=True,
+              help="Choose the people by name. Empty = the people whose watching unlocks seasons, so "
+                   "it never means nobody. Hearts are switched off under Keeping titles."),
+            F("HISTORY_USERS", "Whose history counts for the picks", "list", suggest_from=PEOPLE, advanced=True,
+              help="Choose the people by name. If you type instead, only IDs work, not names. "
+                   "Only they are recorded in the viewing log. Ask them first: "
+                   "once the weekly picks are on, their history goes to the AI provider you chose. "
+                   "Empty = nobody is recorded."),
+        ],
+    },
+    {
         "id": "connections", "nav": "system", "title": "Connections",
         "intro": "The services Cascade talks to. Use the container name when a service "
-                 "shares this container's Docker network, otherwise the server's IP and port.",
+                 "shares this container's Docker network, otherwise the server's IP and port. "
+                 "When Jellyfin is saved, choose under People and viewing log whose watching "
+                 "unlocks seasons.",
         "panels": [], "panels_after": [],
         "fields": [
             F("SONARR_URL", "Sonarr URL", "url", required=True, restart=True,
@@ -351,10 +373,6 @@ SECTIONS = [
               placeholder="http://192.168.1.10:8096"),
             F("JELLYFIN_API_KEY", "Jellyfin API key", "secret", required=True, restart=True,
               help="Jellyfin > Dashboard > API Keys. 32 hex characters, no trailing ==."),
-            F("JELLYFIN_USER_IDS", "Jellyfin user IDs", "list", required=True, restart=True, suggest_from=PEOPLE,
-              help="The people whose watching unlocks seasons. Save the address and key of Jellyfin, "
-                   "then choose them by name. If you type instead, only IDs work, not names: Jellyfin "
-                   "> Dashboard > Users > click a user, the ID is in the page URL."),
             F("SEERR_URL", "Seerr URL", "url", required=True, restart=True,
               placeholder="http://192.168.1.10:5055"),
             F("SEERR_API_KEY", "Seerr API key", "secret", restart=True,

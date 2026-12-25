@@ -44,6 +44,7 @@ OLD_REPEAT = "The Long Way to the Harbour"  # removal number 21: no longer liste
 REFUSED = "Lanterns over Linden Street"    # waits for its hour
 WOULD_REMOVE = "The Paper Aeroplane Club"  # only noted, by a dry run
 SINCE_STOPPED = "Nobody Feeds the Heron"   # only noted, after the brake
+WATCHED = "The Night Ferry Club"           # in the viewing log
 
 
 def _ago(now, **kwargs):
@@ -155,7 +156,9 @@ def build(folder, live=False, now=None):
         _insert(conn, "queue_guard", *_downloads(now, live))
         _state(conn, now, {"estimator:inputs": _space(now, live)})
         if live:
+            _insert(conn, "watch_events", *_plays(now))   # in the other one nobody is recorded
             _state(conn, now, {
+                "viewing:trakt": {"person": ANNA, "read_at": _ago(now, minutes=35), "full_at": _ago(now, hours=9)},
                 "queue-guard:stopped": {"at": _ago(now, minutes=40), "count": 5},
                 "keep:hearts-held": [["movie", 1090, "heart", ANNA], ["movie", 1091, "heart", BEN]],
                 "keep:profiles-held": {"why": "many", "films": [[1300 + n, PROFILE_HELD if not n else f"Example Film {n}",
@@ -217,6 +220,34 @@ def _downloads(now, live):
                    _download(41, SINCE_STOPPED, "repeat", _ago(now, minutes=30), dry=1),
                    # A dry run of last week is no news any more.
                    _download(42, WOULD_REMOVE, "repeat", _ago(now, days=7), dry=1)]
+
+
+def _play(now, number, person, source, days, **more):
+    """One row of the viewing log: an episode of 48 minutes, watched to its end."""
+    row = {"id": number, "person": person, "source": source, "source_ref": f"demo-play-{number}", "media_type": "episode",
+           "tmdb_id": 61001, "season": 1, "episode": number, "title": WATCHED, "episode_title": f"Example Episode {number}",
+           "year": 2024, "item_id": f"demo-item-{number}", "series_item_id": "demo-series-1", "started_at": _ago(now, days=days),
+           "ended_at": _ago(now, days=days, minutes=-47), "time_quality": "exact", "minutes": 46.5, "runtime_min": 48.0,
+           "max_pct": 97.0, "app": "Example Player", "device": "Example TV", "is_open": 0, "last_seen_at": None,
+           "last_position": None, "removed": 0, "dup_of": None, "looked_up_at": None, "created_at": _ago(now, days=days)}
+    if source == "trakt":  # knows neither minutes nor devices, and has no seconds
+        row.update({"item_id": None, "series_item_id": None, "ended_at": None, "time_quality": "minute", "minutes": None,
+                    "runtime_min": None, "max_pct": None, "app": None, "device": None})
+    return {**row, **more}
+
+
+def _plays(now):
+    """Anna: one play that is going on, three that ended, and Trakt with one of them
+    again, two of its own and a season that was marked in one go. Ben: one film."""
+    return [_play(now, 1, ANNA, "jellyfin", 0, started_at=_ago(now, minutes=25), ended_at=None, minutes=24.5, max_pct=51.0,
+                  is_open=1, last_seen_at=_ago(now), last_position=24.5),
+            *(_play(now, n, ANNA, "jellystat", n) for n in (2, 3, 4)),
+            _play(now, 5, ANNA, "trakt", 2, episode=2, started_at=None, ended_at=_ago(now, days=2, minutes=-47), dup_of=2),
+            *(_play(now, n, ANNA, "trakt", 30 * n, tmdb_id=61002, title="Example Show 2") for n in (6, 7)),
+            *(_play(now, n, ANNA, "trakt", 900, tmdb_id=61003, title="Example Show 3", episode=n - 7, time_quality="bulk")
+              for n in range(8, 14)),
+            _play(now, 14, BEN, "jellyfin", 5, media_type="movie", tmdb_id=1001, season=None, episode=None, title=WOULD_KEEP,
+                  episode_title=None, series_item_id=None, runtime_min=104.0, minutes=52.0, max_pct=50.0)]
 
 
 def _space(now, live):
