@@ -218,7 +218,7 @@
 
   <Config Name="AI Taste Profile" Target="AI_PROFILE" Default="false" Mode="" Description="Add taste statistics, computed in the container, to the AI prompt: genres, themes, actors, rewatches." Type="Variable" Display="advanced" Required="false" Mask="false">false</Config>
 
-  <Config Name="AI Profile Jellyfin User" Target="AI_PROFILE_JELLYFIN_USER" Default="" Mode="" Description="Jellyfin user (display name or ID) whose favorites and binges feed the taste profile. Empty = Trakt and TMDB only." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="AI Profile Jellyfin User" Target="AI_PROFILE_JELLYFIN_USER" Default="" Mode="" Description="Whose Trakt account this is: Jellyfin display name or ID. Their plays feed the taste profile, and a low star takes off only their heart. Empty = nobody." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
 
   <Config Name="AI Profile Half-Life (days)" Target="AI_PROFILE_HALF_LIFE_DAYS" Default="90" Mode="" Description="In the taste profile, something watched this many days ago counts half as much as something watched today." Type="Variable" Display="advanced" Required="false" Mask="false">90</Config>
 
@@ -273,5 +273,17 @@
   <Config Name="Favorites Check Interval" Target="FAVORITES_CHECK_INTERVAL_SECONDS" Default="45" Mode="" Description="How often to look for new hearts, in seconds. Rides on the playback check, so values below that interval have no extra effect." Type="Variable" Display="advanced" Required="false" Mask="false">45</Config>
 
   <Config Name="Favorites Jellyfin User IDs" Target="FAVORITES_JELLYFIN_USER_IDS" Default="" Mode="" Description="Comma-separated Jellyfin user IDs (UUIDs) whose hearts count. Blank = the same users as JELLYFIN_USER_IDS." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+
+  <!-- ═══════════════════════════════════════════════════════════════ -->
+  <!-- WHAT STAYS (v1.14.0)                                            -->
+  <!-- ═══════════════════════════════════════════════════════════════ -->
+
+  <Config Name="Keep Mode" Target="KEEP_MODE" Default="off" Mode="" Description="off, dry-run or on. Stars on Trakt and hearts in Jellyfin decide which titles your cleanup tool may remove; the newest one wins. Start with dry-run and read the log. Uses the Favorites profiles and tag." Type="Variable" Display="advanced" Required="false" Mask="false">off</Config>
+
+  <Config Name="Keep Star Threshold" Target="KEEP_STAR_THRESHOLD" Default="off" Mode="" Description="1 to 10: this many stars or more keep a title, fewer let it go early. off = stars do nothing." Type="Variable" Display="advanced" Required="false" Mask="false">off</Config>
+
+  <Config Name="Keep Manage Profiles" Target="KEEP_MANAGE_PROFILES" Default="false" Mode="" Description="true = films with a Remux file or the favorites tag go to the Favorites 'to' profile, all others to the 'from' profile." Type="Variable" Display="advanced" Required="false" Mask="false">false</Config>
+
+  <Config Name="Maintainerr URL" Target="MAINTAINERR_URL" Default="" Mode="" Description="Optional, no key needed (e.g. http://maintainerr:6246). Its rules run at once after a star or heart changes what stays." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
 
 </Container>

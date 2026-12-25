@@ -37,6 +37,7 @@ import media_automation
 from webui import server as webui_server
 # The favorites job rides on the playback loop (same thread, conn and session).
 import favorites
+import keep
 import alerts
 import db
 import settings
@@ -84,6 +85,7 @@ except (ValueError, AttributeError):
     logging.getLogger("scheduler").error(f"Invalid TRAKT_DISCOVERY_TIME='{TRAKT_DISCOVERY_TIME}', defaulting to 00:00")
     TRAKT_DISCOVERY_HOUR, TRAKT_DISCOVERY_MINUTE = 0, 0
 TRAKT_SCRIPT_TIMEOUT = get_int_env("TRAKT_SCRIPT_TIMEOUT", 300)
+HOUSEKEEPING_TIMEOUT = 15 * 60
 
 def next_discovery_run():
     """Return the next datetime for the scheduled discovery time in the configured timezone."""
@@ -103,6 +105,7 @@ def next_discovery_run():
 # turning a Trakt bulk-add burst of ~10 SeriesAdd webhooks into ~12 minutes — so
 # the lock was removed. Webhooks now run concurrently via webhook_executor.
 poll_lock = threading.Lock()
+housekeeping_lock = threading.Lock()
 playback_lock = threading.Lock()
 trakt_lock = threading.Lock()
 
@@ -214,6 +217,30 @@ def run_poll_script(args=None):
         return False
     finally:
         poll_lock.release()
+
+
+def run_housekeeping():
+    """Run the small background jobs (housekeeping.py) in a process of their own,
+    never two at once. Whatever the child does, this only logs and returns."""
+    if not housekeeping_lock.acquire(blocking=False):
+        log.info("Housekeeping already running, skipping")
+        return False
+
+    try:
+        cmd = [sys.executable, "/app/housekeeping.py"]
+        log.info(f"Running: {' '.join(cmd)}")
+        result = _run_tracked(cmd, timeout=HOUSEKEEPING_TIMEOUT)
+        if result.returncode != 0 and not shutdown_event.is_set():
+            log.warning(f"Housekeeping exited with code {result.returncode}; it runs again after the next poll")
+        return result.returncode == 0
+    except subprocess.TimeoutExpired:
+        log.error(f"Housekeeping timed out after {HOUSEKEEPING_TIMEOUT}s")
+        return False
+    except Exception as e:
+        log.error(f"Failed to run housekeeping: {redact(e)}", exc_info=True)
+        return False
+    finally:
+        housekeeping_lock.release()
 
 
 def run_webhook_script(series_id):
@@ -866,6 +893,9 @@ def playback_check_loop(generation=None):
             # No-op unless FAVORITES_ENABLED; self-throttled to its own interval.
             ("favorites", lambda: favorites.check_favorites(
                 conn, session=session, stop_event=shutdown_event), 60),
+            # After the hearts job, whose work it reads. No-op while KEEP_MODE is off.
+            ("keep", lambda: keep.check(
+                conn, session=session, stop_event=shutdown_event), 60),
         )
 
         while not shutdown_event.is_set() and _current():
@@ -949,6 +979,20 @@ def _handle_shutdown_signal(signum, frame):
             pass
 
 
+def _describe_keep():
+    """Stars and hearts in one line for the startup banner. Never raises."""
+    try:
+        mode = keep.mode()
+        if mode == "off":
+            return "off"
+        threshold = settings.value("KEEP_STAR_THRESHOLD")
+        stars = "stars do nothing" if threshold == "off" else f"{threshold} stars or more keep a title"
+        profiles = ", film profiles managed" if settings.value("KEEP_MANAGE_PROFILES") else ""
+        return f"{'LIVE' if mode == 'on' else 'DRY RUN (logs only)'}, {stars}{profiles}"
+    except Exception as e:
+        return f"unknown ({type(e).__name__})"
+
+
 def main():
     # Files we create (SQLite DB + WAL, Trakt tokens, AI artifacts) must not be
     # world-readable; children inherit this umask. Group stays rw for Unraid's
@@ -961,6 +1005,7 @@ def main():
     log.info(f"  Script timeout: {SCRIPT_TIMEOUT}s")
     log.info(f"  Trakt discovery: {'enabled' if TRAKT_DISCOVERY_ENABLED else 'disabled'}")
     log.info(f"  Favorites job: {favorites.describe()}")
+    log.info(f"  Stars and hearts: {_describe_keep()}")
     if TRAKT_DISCOVERY_ENABLED:
         next_run = next_discovery_run()
         wait = (next_run - datetime.now(timezone.utc)).total_seconds()
@@ -1026,6 +1071,9 @@ def main():
     while not shutdown_event.is_set():
         try:
             run_poll_script()
+            if shutdown_event.is_set():
+                break
+            run_housekeeping()
             if shutdown_event.is_set():
                 break
             log.info(f"Sleeping for {INTERVAL_MINUTES} minutes...")

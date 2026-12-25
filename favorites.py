@@ -16,10 +16,13 @@ it. The tag this job writes is what a cleanup tool (e.g. Maintainerr)
 can key on.
 
 Rules:
-  - Never downgrades: un-favoriting does nothing, and only a movie that is
-    currently on the "from" profile is moved.
+  - Never downgrades: only a movie that is currently on the "from" profile is moved.
+  - This job alone does nothing when a heart is taken off. With KEEP_MODE on,
+    keep.py ends the protection then; without it the tag stays.
   - Idempotent: every handled title is recorded in the `favorite_items` table
-    (same SQLite DB) and is never handled again.
+    (same SQLite DB) and is not handled again while its row is there. Only
+    keep.py forgets a row, once the protection has ended; a heart given after
+    that is a new one.
   - Dry run (FAVORITES_DRY_RUN, default true, or the global DRY_RUN) makes no
     Radarr/Sonarr/SABnzbd write and writes no DB state; it logs what it would do.
   - Profiles and the tag are resolved by NAME from config, never by id.
@@ -30,6 +33,7 @@ media_automation is imported for its API helpers; media_automation never
 imports this module.
 """
 
+import json
 import logging
 import os
 import re
@@ -39,6 +43,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 import alerts
+import db
 import media_automation as ma
 from security_utils import redact, safe_log
 
@@ -88,12 +93,14 @@ SEARCH_RETRY_SECONDS = 5 * 60
 REFS_TTL_SECONDS = 10 * 60
 ALERT_COOLDOWN_SECONDS = 24 * 3600
 
+FOUND_TAGS_KEY = "favorites:found-tag"  # app_state: [[media_type, ext_id]], see _note_found_tag()
+WRITING_TAG_KEY = "favorites:writing-tag"  # app_state: {"movie:1001": time}, see _note_writing_tag()
+
 # Per-process state. Only the single loop thread (or the CLI) touches it.
 _state = {
     "last_check": None,       # monotonic time of the last pass
     "last_slow_priority": None,
     "refs": None,             # (expires_monotonic, {"from": id, "to": id})
-    "tags": {},               # "radarr"/"sonarr" -> tag id
     "user_names": {},         # user id -> display name
     "unmatched": {},          # (media_type, ext_id) -> monotonic time last seen unmatched
     "moving": set(),          # TMDB ids sent to the "to" profile, not yet recorded as done
@@ -106,7 +113,7 @@ _state = {
 
 def reset_state():
     """Forget all per-process caches (tests, and the CLI's fresh pass)."""
-    _state.update(last_check=None, last_slow_priority=None, refs=None, tags={},
+    _state.update(last_check=None, last_slow_priority=None, refs=None,
                   user_names={}, unmatched={}, moving=set(), dry_logged=set(), search_retry={},
                   alerts={}, warned={})
 
@@ -227,6 +234,125 @@ def _record(conn, media_type, ext_id, arr_id, title, user, action,
          searched_at, priority_state),
     )
     conn.commit()
+    _forget_writing_tag(conn, media_type, ext_id)
+
+
+def _note_writing_tag(conn, media_type, ext_id):
+    """Before the tag is written: if the process ends before the title has its row,
+    or the check fails, the tag found next time is ours and nobody else's."""
+    try:
+        db.ensure_schema(conn)
+        db.set_state(conn, WRITING_TAG_KEY,
+                     {**(db.get_state(conn, WRITING_TAG_KEY) or {}), f"{media_type}:{int(ext_id)}": _now_iso()})
+    except sqlite3.Error as e:  # the protection does not depend on a note
+        log.warning(f"Favorites: could not note that a tag is being written: {e}")
+
+
+def _still_writing_tag(conn, media_type, ext_id):
+    """The heart is still there and it is tried again: keep the note alive meanwhile."""
+    if (media_type, int(ext_id)) in writing_tags(conn):
+        _note_writing_tag(conn, media_type, ext_id)
+
+
+def _forget_writing_tag(conn, media_type, ext_id):
+    if (media_type, int(ext_id)) in _writing_notes(conn):
+        notes = db.get_state(conn, WRITING_TAG_KEY)
+        del notes[f"{media_type}:{int(ext_id)}"]
+        db.set_state(conn, WRITING_TAG_KEY, notes)
+
+
+def _writing_notes(conn):
+    row = _query(conn, "SELECT value FROM app_state WHERE key=?", (WRITING_TAG_KEY,))
+    return {(name.split(":")[0], int(name.split(":")[1])): at
+            for name, at in (json.loads(row[0][0]) if row else {}).items()}
+
+
+def writing_tags(conn):
+    """{(media_type, ext_id)} of the titles whose tag was being written within the last
+    hour. The hearts job tries again every pass, so an older note is from a heart that
+    is gone, and a tag there may be anybody's."""
+    hour_ago = datetime.now(timezone.utc) - timedelta(hours=1)
+    return {key for key, at in _writing_notes(conn).items() if datetime.fromisoformat(at) > hour_ago}
+
+
+def _note_found_tag(conn, media_type, ext_id, info, arr_id):
+    """The title had the tag before its heart was handled, so a person wrote it.
+    keep.py asks for this later; its own calls (with a "why") don't count."""
+    if _query(conn, "SELECT 1 FROM keep_titles WHERE media_type=? AND ext_id=? AND arr_id=? "
+                    "AND tag_owner='container'", ("show" if media_type == "series" else media_type, ext_id, arr_id)):
+        return  # keep.py wrote it a moment ago and has not come to the rest of this title yet
+    if "why" not in info and (media_type, int(ext_id)) not in writing_tags(conn):
+        note_found_tag(conn, media_type, ext_id)
+
+
+def note_found_tag(conn, media_type, ext_id):
+    found = found_tags(conn)
+    if [media_type, ext_id] not in found:
+        db.ensure_schema(conn)
+        db.set_state(conn, FOUND_TAGS_KEY, found + [[media_type, ext_id]])
+
+
+def _note_earlier_tag(conn, app, media_type, ext_id, title, info, session=None):
+    """The same for a tag under the name FAVORITES_TAG had before, while keep.py still
+    writes the new one: with both on it, nobody could tell any more that a person wrote it."""
+    row = _query(conn, "SELECT value FROM app_state WHERE key='keep:tag'")  # written by keep.py
+    names = json.loads(row[0][0]) if row else None
+    earlier = {names["name"], *names["show" if media_type == "series" else media_type]} - {FAVORITES_TAG} \
+        if names else set()
+    was_there = earlier and title.get("tags") and \
+        {number for name, number in _tags(app, session) if name in earlier}.intersection(title["tags"])
+    try:
+        if was_there:
+            _note_found_tag(conn, media_type, ext_id, info, title["id"])
+        elif "why" not in info:  # what a person once wrote is gone, and the next one is ours
+            forget_found_tag(conn, media_type, ext_id)
+    except sqlite3.Error as e:  # the protection does not depend on a note
+        log.warning(f"Favorites: could not note whose tag it is: {e}")
+
+
+def found_tags(conn):
+    """[[media_type, ext_id]] of the titles whose tag a person wrote before their heart came."""
+    row = _query(conn, "SELECT value FROM app_state WHERE key=?", (FOUND_TAGS_KEY,))
+    return json.loads(row[0][0]) if row else []
+
+
+def forget_found_tag(conn, media_type, ext_id):
+    found = found_tags(conn)
+    if [media_type, ext_id] in found:
+        db.set_state(conn, FOUND_TAGS_KEY, [key for key in found if key != [media_type, ext_id]])
+
+
+def stop_waiting(conn, media_type, ext_id):
+    """Forget the search and the download this title is still waiting for. The row
+    stays, so a heart that is still on is not taken for a new one."""
+    if media_type != "movie":
+        return
+    _state["moving"].discard(ext_id)
+    if _query(conn, "SELECT 1 FROM favorite_items WHERE media_type=? AND ext_id=? AND action='upgraded' "
+                    "AND (priority_state='pending' OR searched_at IS NULL)", (media_type, ext_id)):
+        conn.execute("UPDATE favorite_items SET priority_state=NULL, searched_at=COALESCE(searched_at, ?) "
+                     "WHERE media_type=? AND ext_id=?", (_now_iso(), media_type, ext_id))
+        conn.commit()
+
+
+def forget(conn, media_type, ext_id):
+    """Drop the row of a title. From now on a heart on it counts as a new one, so
+    call this only when no heart that ended its protection is still on."""
+    if _query(conn, "SELECT 1 FROM favorite_items WHERE media_type=? AND ext_id=?", (media_type, ext_id)):
+        conn.execute("DELETE FROM favorite_items WHERE media_type=? AND ext_id=?", (media_type, ext_id))
+        conn.commit()
+    _forget_writing_tag(conn, media_type, ext_id)
+    forget_found_tag(conn, media_type, ext_id)
+    _state["dry_logged"].discard((media_type, ext_id))
+    _state["unmatched"].pop((media_type, ext_id), None)
+
+
+def _hearts_coming_off(conn):
+    """{(media type, id, account)} of the hearts keep.py is taking off just now."""
+    if conn is None:
+        return set()
+    return {("series" if kind == "show" else kind, int(ext_id), account) for kind, ext_id, account in _query(
+        conn, "SELECT media_type, ext_id, account FROM keep_signals WHERE source='heart' AND state='removing'")}
 
 
 # ============================================================
@@ -255,16 +381,18 @@ def _as_int(value):
         return None
 
 
-def fetch_favorites(user_ids=None, session=None):
+def fetch_favorites(user_ids=None, session=None, conn=None):
     """Read every tracked user's favorites.
 
     Returns (movies, series): dicts keyed by TMDB id / TVDB id, each value
     {"title": ..., "user": display name of the first user seen favoriting it}.
     A hearted season or episode counts as a favorite of its series. A user whose
     favorites can't be read is skipped (logged, rate-limited); favorites only
-    ever ADD work, so a partial read is safe.
+    ever ADD work, so a partial read is safe. With `conn`, a heart that keep.py
+    is taking off is left out; hearts of other users on that title still count.
     """
     movies, series = {}, {}
+    coming_off = _hearts_coming_off(conn)
     for user_id in (FAVORITES_JELLYFIN_USER_IDS if user_ids is None else user_ids):
         try:
             data = ma.jellyfin_get(
@@ -289,6 +417,7 @@ def fetch_favorites(user_ids=None, session=None):
         if not items:
             continue
         user = _user_name(user_id, session=session)
+        account = str(user_id).replace("-", "").lower()  # the way keep_signals stores it
 
         parent_series = {}  # Jellyfin series id -> name, from hearted seasons/episodes
         for item in items:
@@ -302,7 +431,8 @@ def fetch_favorites(user_ids=None, session=None):
                                 f"Favorites: movie '{safe_log(title)}' has no TMDB id in Jellyfin; skipping",
                                 level=logging.INFO)
                     continue
-                movies.setdefault(tmdb, {"title": title, "user": user})
+                if ("movie", tmdb, account) not in coming_off:
+                    movies.setdefault(tmdb, {"title": title, "user": user})
             elif kind == "Series":
                 tvdb = _as_int(provider.get("Tvdb"))
                 if tvdb is None:
@@ -310,7 +440,8 @@ def fetch_favorites(user_ids=None, session=None):
                                 f"Favorites: show '{safe_log(title)}' has no TVDB id in Jellyfin; skipping",
                                 level=logging.INFO)
                     continue
-                series.setdefault(tvdb, {"title": title, "user": user})
+                if ("series", tvdb, account) not in coming_off:
+                    series.setdefault(tvdb, {"title": title, "user": user})
             elif kind in ("Season", "Episode") and item.get("SeriesId"):
                 parent_series.setdefault(item["SeriesId"], item.get("SeriesName") or "?")
 
@@ -333,7 +464,7 @@ def fetch_favorites(user_ids=None, session=None):
                 parents = None
             for parent in (parents or {}).get("Items") or []:
                 tvdb = _as_int((parent.get("ProviderIds") or {}).get("Tvdb"))
-                if tvdb is None:
+                if tvdb is None or ("series", tvdb, account) in coming_off:
                     continue
                 series.setdefault(tvdb, {"title": parent.get("Name") or "?", "user": user})
     return movies, series
@@ -374,30 +505,33 @@ def resolve_profiles(session=None, use_cache=True):
     return refs, None
 
 
-def find_tag(app, session=None):
-    """Return the id of the favorites tag in `app` ('radarr'/'sonarr'), or None."""
-    get = ma.radarr_get if app == "radarr" else ma.sonarr_get
-    tags = get("/tag", session=session)
-    for tag in tags if isinstance(tags, list) else []:
-        if str(tag.get("label", "")).lower() == FAVORITES_TAG:
-            return tag.get("id")
-    return None
+def find_tag(app, session=None, label=None):
+    """Return the id of a tag (the favorites tag by default) in `app`
+    ('radarr'/'sonarr'), or None."""
+    return next((number for name, number in _tags(app, session) if name == (label or FAVORITES_TAG)), None)
 
 
-def ensure_tag(app, session=None):
-    """Id of the favorites tag in `app`, creating it if missing. Not for dry runs."""
-    cached = _state["tags"].get(app)
-    if cached is not None:
-        return cached
-    tag_id = find_tag(app, session=session)
+def _tags(app, session=None):
+    """[(name, id)] of every tag in `app`. An answer that can't be used is an error, not "no tags"."""
+    tags = (ma.radarr_get if app == "radarr" else ma.sonarr_get)("/tag", session=session)
+    if not isinstance(tags, list):
+        raise RuntimeError(f"no usable list of tags from {app.capitalize()}")
+    return [(str(tag.get("label", "")).lower(), tag.get("id")) for tag in tags]
+
+
+def ensure_tag(app, session=None, label=None):
+    """Id of a tag (the favorites tag by default) in `app`, creating it if missing.
+    Not for dry runs. Looked up every time: Radarr and Sonarr clean up a tag that
+    no title uses any more, and an old id would protect nothing."""
+    label = label or FAVORITES_TAG
+    tag_id = find_tag(app, session=session, label=label)
     if tag_id is None:
         post = ma.radarr_post if app == "radarr" else ma.sonarr_post
-        created = post("/tag", {"label": FAVORITES_TAG}, session=session)
+        created = post("/tag", {"label": label}, session=session)
         tag_id = (created or {}).get("id")
         if tag_id is None:
-            raise RuntimeError(f"could not create tag '{FAVORITES_TAG}' in {app}")
-        log.info(f"Favorites: created tag '{FAVORITES_TAG}' in {app.capitalize()} (id {tag_id})")
-    _state["tags"][app] = tag_id
+            raise RuntimeError(f"could not create tag '{label}' in {app}")
+        log.info(f"Favorites: created tag '{label}' in {app.capitalize()} (id {tag_id})")
     return tag_id
 
 
@@ -406,13 +540,19 @@ def ensure_tag(app, session=None):
 # ============================================================
 def process_movie(conn, tmdb_id, info, refs, dry, session=None):
     """Handle one newly favorited movie. Returns one of:
-    'upgraded', 'tagged', 'unmatched', 'would_upgrade', 'would_tag', 'failed'."""
+    'upgraded', 'tagged', 'unmatched', 'would_upgrade', 'would_tag', 'failed'.
+    info["why"] replaces "hearted by <user>" in the log (keep.py: a star)."""
     user = info.get("user", "?")
+    why = safe_log(info.get("why") or f"hearted by {user}")
+    if not dry:
+        _still_writing_tag(conn, "movie", tmdb_id)
     found = ma.radarr_get(f"/movie?tmdbId={int(tmdb_id)}", session=session)
     movie = found[0] if isinstance(found, list) and found else None
     if not movie:
-        log.info(f"Favorites: '{safe_log(info.get('title', '?'))}' (TMDB {tmdb_id}, hearted by "
-                 f"{safe_log(user)}) is not in Radarr; skipping")
+        log.info(f"Favorites: '{safe_log(info.get('title', '?'))}' (TMDB {tmdb_id}, "
+                 f"{why}) is not in Radarr; skipping")
+        if found == [] and not dry:  # it left, and our tag with it
+            _forget_writing_tag(conn, "movie", tmdb_id)
         return "unmatched"
 
     movie_id = movie["id"]
@@ -433,28 +573,37 @@ def process_movie(conn, tmdb_id, info, refs, dry, session=None):
                          f"'{FAVORITES_TAG}' tag; nothing to do")
             else:
                 log.info(f"Favorites: [DRY RUN] Would tag '{label}' with '{FAVORITES_TAG}' "
-                         f"({where}; hearted by {safe_log(user)})")
+                         f"({where}; {why})")
             return "would_tag"
         tag_id = ensure_tag("radarr", session=session)
         if tag_id not in (movie.get("tags") or []):
+            _note_earlier_tag(conn, "radarr", "movie", tmdb_id, movie, info, session)
+            _note_writing_tag(conn, "movie", tmdb_id)
             ma.radarr_put("/movie/editor", {
                 "movieIds": [movie_id], "tags": [tag_id], "applyTags": "add",
             }, session=session)
             after = ma.radarr_get(f"/movie/{movie_id}", session=session) or {}
             if tag_id not in (after.get("tags") or []):
                 raise RuntimeError(f"Radarr did not apply the tag to '{label}'")
+        else:
+            _note_found_tag(conn, "movie", tmdb_id, info, movie_id)
         _record(conn, "movie", tmdb_id, movie_id, movie.get("title"), user, "tagged")
         log.info(f"Favorites: tagged '{label}' with '{FAVORITES_TAG}' ({where}; "
-                 f"hearted by {safe_log(user)})")
+                 f"{why})")
         return "tagged"
 
     if dry:
         log.info(f"Favorites: [DRY RUN] Would upgrade '{label}': '{FAVORITES_FROM_PROFILE}' -> "
                  f"'{FAVORITES_TO_PROFILE}', tag '{FAVORITES_TAG}', set monitored, search "
-                 f"(hearted by {safe_log(user)})")
+                 f"({why})")
         return "would_upgrade"
 
     tag_id = ensure_tag("radarr", session=session)
+    if tag_id not in (movie.get("tags") or []):
+        _note_earlier_tag(conn, "radarr", "movie", tmdb_id, movie, info, session)
+        _note_writing_tag(conn, "movie", tmdb_id)
+    elif not unfinished:
+        _note_found_tag(conn, "movie", tmdb_id, info, movie_id)
     # One atomic call: profile + tag + monitored. The editor endpoint only
     # touches the fields it is given, so nothing else on the movie can be
     # clobbered by a stale copy.
@@ -484,7 +633,7 @@ def process_movie(conn, tmdb_id, info, refs, dry, session=None):
             searched_at=searched_at, priority_state="pending" if wants_priority else None)
     _state["moving"].discard(tmdb_id)
     log.info(f"Favorites: upgraded '{label}' to '{FAVORITES_TO_PROFILE}' and tagged "
-             f"'{FAVORITES_TAG}' (hearted by {safe_log(user)}); "
+             f"'{FAVORITES_TAG}' ({why}); "
              f"{'search started' if searched_at else 'search will be retried'}")
     return "upgraded"
 
@@ -621,11 +770,16 @@ def process_series(conn, tvdb_id, info, dry, session=None):
     """Tag one newly favorited show in Sonarr. Returns 'tagged', 'unmatched',
     'would_tag' or raises. Quality profile, monitoring and searches are untouched."""
     user = info.get("user", "?")
+    why = safe_log(info.get("why") or f"hearted by {user}")
+    if not dry:
+        _still_writing_tag(conn, "series", tvdb_id)
     found = ma.sonarr_get(f"/series?tvdbId={int(tvdb_id)}", session=session)
     show = found[0] if isinstance(found, list) and found else None
     if not show:
-        log.info(f"Favorites: '{safe_log(info.get('title', '?'))}' (TVDB {tvdb_id}, hearted by "
-                 f"{safe_log(user)}) is not in Sonarr; skipping")
+        log.info(f"Favorites: '{safe_log(info.get('title', '?'))}' (TVDB {tvdb_id}, "
+                 f"{why}) is not in Sonarr; skipping")
+        if found == [] and not dry:  # it left, and our tag with it
+            _forget_writing_tag(conn, "series", tvdb_id)
         return "unmatched"
     label = safe_log(show.get("title", info.get("title", "?")))
     if dry:
@@ -635,19 +789,23 @@ def process_series(conn, tvdb_id, info, dry, session=None):
                      f"nothing to do")
         else:
             log.info(f"Favorites: [DRY RUN] Would tag show '{label}' with '{FAVORITES_TAG}' "
-                     f"(all seasons; hearted by {safe_log(user)})")
+                     f"(all seasons; {why})")
         return "would_tag"
     tag_id = ensure_tag("sonarr", session=session)
     if tag_id not in (show.get("tags") or []):
+        _note_earlier_tag(conn, "sonarr", "series", tvdb_id, show, info, session)
+        _note_writing_tag(conn, "series", tvdb_id)
         ma.sonarr_put("/series/editor", {
             "seriesIds": [show["id"]], "tags": [tag_id], "applyTags": "add",
         }, session=session)
         after = ma.sonarr_get(f"/series/{show['id']}", session=session) or {}
         if tag_id not in (after.get("tags") or []):
             raise RuntimeError(f"Sonarr did not apply the tag to '{label}'")
+    else:
+        _note_found_tag(conn, "series", tvdb_id, info, show["id"])
     _record(conn, "series", tvdb_id, show["id"], show.get("title"), user, "tagged")
     log.info(f"Favorites: tagged show '{label}' with '{FAVORITES_TAG}' "
-             f"(all seasons; hearted by {safe_log(user)})")
+             f"(all seasons; {why})")
     return "tagged"
 
 
@@ -697,7 +855,7 @@ def _run_pass(conn, summary, dry, session, stop_event):
         _warn_every("no-radarr", "Favorites: RADARR_URL / RADARR_API_KEY not set; movies are skipped",
                     every=ALERT_COOLDOWN_SECONDS)
 
-    movies, series = fetch_favorites(session=session)
+    movies, series = fetch_favorites(session=session, conn=conn)
     done = ledger_keys(conn)
 
     def _is_new(key):
@@ -715,6 +873,8 @@ def _run_pass(conn, summary, dry, session, stop_event):
             if _out_of_time(e):
                 raise
             refs, problem = None, f"could not read Radarr's quality profiles: {redact(e)}"
+            for tmdb_id in () if dry else new_movies:  # Radarr is away, and process_movie() is not reached
+                _still_writing_tag(conn, "movie", tmdb_id)
         if refs is None:
             _warn_every("profiles", f"Favorites: {problem}; no movie was changed", level=logging.ERROR)
             _alert("profiles", "Favorites job cannot run",

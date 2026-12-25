@@ -24,6 +24,7 @@ from datetime import datetime, timedelta, timezone
 
 import alerts
 import db
+import settings
 import taste_profile
 import trakt_client
 from security_utils import (clamp_retry_after, jellyfin_auth_headers, redact, redact_exception,
@@ -489,9 +490,10 @@ def fetch_tmdb_watch_providers(media_type, tmdb_id):
         return []
 
 
-def check_tmdb_filters(media_type, tmdb_id, title):
+def check_tmdb_filters(media_type, tmdb_id, title, any_status=False):
     """Check TMDB-based filters (episode count, show status, show type, networks, season count,
     original language). Content rating is handled upstream using Trakt data — no TMDB call needed for it.
+    `any_status` (premium bypass) leaves out the show status and nothing else.
     Returns (passed, skip_reason) tuple."""
     if not TMDB_API_KEY:
         return True, None
@@ -526,7 +528,9 @@ def check_tmdb_filters(media_type, tmdb_id, title):
     # Show status filter (shows only)
     if media_type == "show" and TMDB_ALLOWED_SHOW_STATUS:
         status = tmdb_data.get("status", "")
-        if status and status not in TMDB_ALLOWED_SHOW_STATUS:
+        if any_status and status and status not in TMDB_ALLOWED_SHOW_STATUS:
+            log.debug(f"'{title}' — show status '{status}' filtered but premium bypass applies")
+        elif status and status not in TMDB_ALLOWED_SHOW_STATUS:
             log.debug(f"Skipping '{title}' — status '{status}' not in allowed: {TMDB_ALLOWED_SHOW_STATUS}")
             return False, "skipped_show_status"
 
@@ -1660,11 +1664,10 @@ def process_discovered_item(conn, item, media_type, source, request_count, max_r
             log.debug(f"'{title}' — no certification in Trakt data, block-list not applicable")
 
     # TMDB-based filters (episode count, show status, show type, networks, season count)
-    passed, skip_reason = check_tmdb_filters(media_type, tmdb_id, title)
+    passed, skip_reason = check_tmdb_filters(media_type, tmdb_id, title,
+                                             any_status=qualifies_for_premium_bypass(source, rating, "status"))
     if not passed:
-        if skip_reason == "skipped_show_status" and qualifies_for_premium_bypass(source, rating, "status"):
-            log.debug(f"'{title}' — show status filtered but premium bypass applies [{rating:.1f}]")
-        elif skip_reason == "tmdb_unavailable":
+        if skip_reason == "tmdb_unavailable":
             # Transient: nothing recorded, so the title is re-evaluated next cycle.
             log.debug(f"Deferring '{title}' — TMDB data unavailable, filters can't be checked")
             return request_count
@@ -2372,6 +2375,11 @@ def _probe_favorites(results):
     if not report:
         results["optional_unset"].append("Favorites job (FAVORITES_ENABLED=false)")
         return
+    _print_report(report)
+
+
+def _print_report(report):
+    """Print the (level, label, detail) lines of a module's validation_report()."""
     for level, label, detail in report:
         if level == "ok":
             _validate_print_ok(label, detail)
@@ -2379,6 +2387,30 @@ def _probe_favorites(results):
             _validate_print_fail(label, detail)
         else:
             print(f"! {label}: {_redact_secrets(detail)}")
+
+
+def _probe_keep(results):
+    """Optional. Stars and removed hearts, read-only; the checks live in keep.py."""
+    if settings.value("KEEP_MODE") == "off" and not settings.problem("KEEP_MODE"):
+        results["optional_unset"].append("Stars and hearts (KEEP_MODE=off)")
+        return
+    try:
+        import keep
+        _print_report(keep.validation_report())
+    except Exception as e:
+        _validate_print_fail("Stars and hearts", f"{type(e).__name__}: {e}")
+
+
+def _probe_maintainerr(results):
+    """Optional, read-only."""
+    if not settings.value("MAINTAINERR_URL"):
+        results["optional_unset"].append("Maintainerr")
+        return
+    try:
+        import maintainerr
+        _print_report(maintainerr.validation_report())
+    except Exception as e:
+        _validate_print_fail("Maintainerr", f"{type(e).__name__}: {e}")
 
 
 def cmd_validate(conn, send=False):
@@ -2401,6 +2433,8 @@ def cmd_validate(conn, send=False):
     _probe_jellyfin(results)
     _probe_sabnzbd(results)
     _probe_favorites(results)
+    _probe_keep(results)
+    _probe_maintainerr(results)
     _probe_alerts(conn, results, send=send)
 
     if results["optional_unset"]:

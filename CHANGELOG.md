@@ -6,6 +6,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v1.14.0] - 2026-12-24
+
+Your stars and hearts can decide which titles a cleanup tool such as Maintainerr may remove. Everything new is off until you switch it on.
+
+### Added
+- **What stays** (`KEEP_MODE`: off, dry-run, on). A heart or a star of `KEEP_STAR_THRESHOLD` or more protects a title, and upgrades a movie like a heart did before. A lower star lets it go, a heart you take off ends its protection, and the newest one always wins. Somebody else's heart always keeps a title. The container never deletes media; it writes the tags `favorites` and `leave-early`.
+- **Stars come from the connected Trakt account,** where Infuse sends them. Thumbs from streaming apps, and stars from before you switched it on, never count.
+- **`leave-early` goes only on titles the container or the star-giver asked for,** never on another person's.
+- **Brakes:** many titles leaving at once, several hearts gone at once or many profile changes at once wait for your `confirm`, with one alert.
+- **Every movie on the right profile** (`KEEP_MANAGE_PROFILES`): movies with a Remux file or a protection on `FAVORITES_TO_PROFILE`, all others on `FAVORITES_FROM_PROFILE`.
+- **Maintainerr** (`MAINTAINERR_URL`): its rules run right after a change, and you get an alert if a title you keep is still on its list. `validate` and Test connections check it.
+- `python keep.py preview | status | old-stars | confirm | undo`.
+
+### Changed
+- `AI_PROFILE_JELLYFIN_USER` is now called "Whose Trakt account this is" on the settings page. It also decides whose heart a low star takes off.
+- Small background jobs run in a process of their own after every poll (`housekeeping.py`).
+
+### Fixed
+- **A highly rated show no longer slips past the networks you block.** The premium bypass is meant to skip only the check whether a show has ended. For such a show it also skipped the checks after it: show type, networks, streaming providers, number of seasons and original language.
+
+### Notes
+- SemVer: MINOR. Four new settings, all off or empty by default, and three new tables. 1221 unit tests.
+- To use it, add two rules to Maintainerr: README, "What stays: stars and hearts". When you switch it off again, run `keep.py undo`.
+
 ## [v1.13.4] - 2026-12-24
 
 Seasons that were unlocked while they were still running now get their later episodes too.
@@ -502,6 +526,7 @@ Initial public release.
 - **Docker image** published to GHCR (`ghcr.io/normalee1993/cascade-media`).
 - **Unraid Community Applications template** in `templates/cascade-media.xml`.
 
+[v1.14.0]: https://github.com/normalee1993/cascade-media/releases/tag/v1.14.0
 [v1.13.4]: https://github.com/normalee1993/cascade-media/releases/tag/v1.13.4
 [v1.13.3]: https://github.com/normalee1993/cascade-media/releases/tag/v1.13.3
 [v1.13.2]: https://github.com/normalee1993/cascade-media/releases/tag/v1.13.2

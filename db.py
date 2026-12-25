@@ -47,6 +47,73 @@ SCHEMA = (
             detail TEXT
         )"""),
     ("ix_job_runs_job", "CREATE INDEX IF NOT EXISTS ix_job_runs_job ON job_runs(job, started_at)"),
+    # ---- v1.14.0, owner: trakt_ratings.py -------------------------------
+    # One row per rated title. media_type: 'movie' | 'show'.
+    #   rating, rated_at            what Trakt says now; NULL once the star is removed
+    #   is_thumb                    1 = sent by a streaming app, never decides anything
+    #   hand_rating, hand_rated_at  the newest star given by hand; a thumb never overwrites it
+    #   gone_since                  first full read without the star; a second one 10 minutes later removes it
+    ("trakt_ratings", """
+        CREATE TABLE IF NOT EXISTS trakt_ratings (
+            media_type TEXT NOT NULL,
+            trakt_id INTEGER NOT NULL,
+            tmdb_id INTEGER,
+            tvdb_id INTEGER,
+            title TEXT,
+            rating INTEGER,
+            rated_at TEXT,
+            is_thumb INTEGER NOT NULL DEFAULT 0,
+            hand_rating INTEGER,
+            hand_rated_at TEXT,
+            gone_since TEXT,
+            changed_at TEXT NOT NULL,
+            PRIMARY KEY (media_type, trakt_id)
+        )"""),
+    # ---- v1.14.0, owner: keep.py ----------------------------------------
+    # What people said about a title. ext_id: TMDB id of a movie, TVDB id of a show.
+    #   source      'heart' | 'tag' (the favorites tag, written by hand)
+    #   account     Jellyfin user id (lower case, no dashes), or 'hand' for a tag
+    #   state       'on' | 'missing' (title not in Jellyfin just now) | 'removing' (we take it off) |
+    #               'gone' (its owner took it off) | 'off' (we took it off)
+    #   since       first seen; decides "the newest wins"
+    #   gone_since  first look without the heart while the title was there
+    ("keep_signals", """
+        CREATE TABLE IF NOT EXISTS keep_signals (
+            media_type TEXT NOT NULL,
+            ext_id INTEGER NOT NULL,
+            source TEXT NOT NULL,
+            account TEXT NOT NULL,
+            state TEXT NOT NULL,
+            since TEXT NOT NULL,
+            gone_since TEXT,
+            seen_at TEXT NOT NULL,
+            PRIMARY KEY (media_type, ext_id, source, account)
+        )"""),
+    # What was decided and done.
+    #   verdict      'keep' | 'leave_early' | 'protection_off' | 'none'
+    #   kept_since   when it was last kept; read by queue_guard from v1.17.0 on
+    #   applied_at   NULL = still to be written to Radarr/Sonarr
+    #   tag_owner    who wrote the favorites tag: 'container' | 'hand' | 'released' (somebody took ours off) | 'taken' (we took ours off)
+    #   held         why a brake holds it back, NULL = not held
+    #   check_after  when to look whether a kept title has left "Leaving Soon", NULL = done
+    ("keep_titles", """
+        CREATE TABLE IF NOT EXISTS keep_titles (
+            media_type TEXT NOT NULL,
+            ext_id INTEGER NOT NULL,
+            arr_id INTEGER,
+            title TEXT,
+            verdict TEXT NOT NULL,
+            reason TEXT,
+            kept_since TEXT,
+            decided_at TEXT NOT NULL,
+            applied_at TEXT,
+            tag_owner TEXT,
+            held TEXT,
+            check_after TEXT,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            last_error TEXT,
+            PRIMARY KEY (media_type, ext_id)
+        )"""),
 )
 
 # What prune() deletes: (table, SQL with one ? for the cutoff time, days to keep).

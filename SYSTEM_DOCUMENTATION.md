@@ -16,14 +16,15 @@
 6. [media_automation.py - Core TV Automation](#media_automationpy---core-tv-automation)
 7. [trakt_discovery.py - Content Discovery Engine](#trakt_discoverypy---content-discovery-engine)
 8. [favorites.py - Favorites Job](#favoritespy---favorites-job)
-9. [webui/ - Settings Web GUI](#webui---settings-web-gui)
-10. [Shared modules: settings, db, alerts, ops](#shared-modules-settings-db-alerts-ops)
-11. [Environment Variables - Complete Reference](#environment-variables---complete-reference)
-12. [Database Schema](#database-schema)
-13. [API Integrations](#api-integrations)
-14. [Execution Flows](#execution-flows)
-15. [Filter Pipeline](#filter-pipeline)
-16. [Docker and Deployment](#docker-and-deployment)
+9. [keep.py - What stays](#keeppy---what-stays)
+10. [webui/ - Settings Web GUI](#webui---settings-web-gui)
+11. [Shared modules: settings, db, alerts, ops](#shared-modules-settings-db-alerts-ops)
+12. [Environment Variables - Complete Reference](#environment-variables---complete-reference)
+13. [Database Schema](#database-schema)
+14. [API Integrations](#api-integrations)
+15. [Execution Flows](#execution-flows)
+16. [Filter Pipeline](#filter-pipeline)
+17. [Docker and Deployment](#docker-and-deployment)
 
 ---
 
@@ -125,9 +126,10 @@ SCHEDULER (scheduler.py) orchestrates everything:
   - Main poll loop: every 15 min -> media_automation.py
   - Sonarr webhook on port 9191 -> media_automation.py webhook <id>
   - Trakt discovery: daily at the configured time -> trakt_discovery.py discover
+  - Small jobs: after every poll -> housekeeping.py
   - Startup catch-up (off by default): once -> media_automation.py catchup
   In its own process:
-  - Playback loop: every 45 s -> steps "playback" and "favorites"
+  - Playback loop: every 45 s -> steps "playback", "favorites" and "keep"
   - Watchdog: every 60 s, and every 15 min the check for silent stops (alerts.py)
   - Settings web GUI on port 9292 (webui/)
 ```
@@ -143,6 +145,11 @@ SCHEDULER (scheduler.py) orchestrates everything:
 | `trakt_discovery.py` | Content discovery - Trakt + TMDB + Seerr with 13-stage filter + AI (Gemini) source, `validate`, `test-alert` |
 | `taste_profile.py` | Statistical taste profile for AI discovery (v1.10.0) - Trakt/TMDB/Jellyfin stats rendered into the prompt |
 | `favorites.py` | Favorites job (v1.12.0) - Jellyfin hearts -> Radarr profile upgrade + tag, Sonarr tag, SABnzbd priority |
+| `keep.py` | What stays (v1.14.0) - stars, hearts and hand-written tags -> `favorites` and `leave-early` tags, film profiles |
+| `trakt_ratings.py` | Copy of the Trakt ratings; tells stars from thumbs of streaming apps (v1.14.0) |
+| `people.py` | Jellyfin accounts, the star-giver, Seerr numbers (v1.14.0) |
+| `maintainerr.py` | Client for Maintainerr: rules, "Leaving Soon", rule run (v1.14.0) |
+| `housekeeping.py` | Small background jobs in a child process after every poll (v1.14.0) |
 | `security_utils.py` | Shared helpers (v1.11.0) - log/exception redaction, Retry-After clamp, safe logging, prompt sanitizing, private file writes |
 | `version.py` | The version of this code (added in v1.13.2); equals the newest section of CHANGELOG.md |
 | `settings.py` | Live, typed access to the settings (v1.13.2) |
@@ -193,10 +200,10 @@ All but the main thread are daemon threads.
 
 | Thread | Runs | Purpose |
 |--------|------|---------|
-| Main | always | Prepares the database, starts the others, then the poll loop every `RUN_INTERVAL_MINUTES`; handles SIGTERM/SIGINT |
+| Main | always | Prepares the database, starts the others, then the poll loop every `RUN_INTERVAL_MINUTES` with housekeeping after each poll; handles SIGTERM/SIGINT |
 | Webhook server | always | `BoundedThreadingHTTPServer` on `WEBHOOK_PORT`. Each connection gets a thread and a 30 s deadline timer, at most `MAX_WEBHOOK_CONNECTIONS` at once |
 | Webhook workers (3) | always | One child process per queued series, so up to three webhooks run side by side |
-| Playback loop (`playback-<n>`) | always | Every `PLAYBACK_CHECK_INTERVAL` seconds its steps, one after another: `playback` (`media_automation.check_active_playback`, no time limit), then `favorites` (`favorites.check_favorites`, 60 s in total, 10 s per call, one try). Owns one SQLite connection and one `requests.Session` |
+| Playback loop (`playback-<n>`) | always | Every `PLAYBACK_CHECK_INTERVAL` seconds its steps, one after another: `playback` (`media_automation.check_active_playback`, no time limit), then `favorites` (`favorites.check_favorites`) and `keep` (`keep.check`), each 60 s in total, 10 s per call, one try. Owns one SQLite connection and one `requests.Session` |
 | Playback watchdog | always | Every 60 s: starts a fresh loop if no step finished for max(10 × interval, 15 min); the stale one ends if it ever wakes. Every 15 min: `alerts.tick()` on its own short-lived connection |
 | Trakt discovery | `TRAKT_DISCOVERY_ENABLED` | Sleeps until `TRAKT_DISCOVERY_TIME`, then runs discovery as a child process |
 | Web GUI (`webui`) | `WEBUI_PASSWORD` set | HTTP server on `WEBUI_PORT`, one thread per request |
@@ -210,6 +217,7 @@ All but the main thread are daemon threads.
 |------|------|----------|
 | `poll_lock` | in process, does not wait | One poll or catch-up at a time; a second one is skipped |
 | `trakt_lock` | in process, does not wait | One scheduled discovery run at a time |
+| `housekeeping_lock` | in process, does not wait | One housekeeping child at a time |
 | `_pending_lock` | in process | The set of queued webhook series (no duplicates, at most `MAX_PENDING_WEBHOOKS`) |
 | `_children_lock`, `_playback_state_lock` | in process | Bookkeeping: child processes to stop on shutdown; heartbeat and step |
 | `_state_lock`, `_validate_lock` in `webui/server.py` | in process | Saving settings; one connection test at a time |
@@ -224,6 +232,7 @@ There is deliberately no lock around webhooks: the claim in the database already
 | Script | Command | Trigger | Stopped after |
 |--------|---------|---------|---------|
 | `media_automation.py` | (none) | Main loop, every `RUN_INTERVAL_MINUTES` | `SCRIPT_TIMEOUT_MINUTES` |
+| `housekeeping.py` | (none) | After every poll | 15 min |
 | `media_automation.py` | `catchup` | Startup, if `RUN_CATCHUP_ON_START` | `SCRIPT_TIMEOUT_MINUTES` |
 | `media_automation.py` | `webhook <id>` | Sonarr SeriesAdd event | `SCRIPT_TIMEOUT_MINUTES` |
 | `trakt_discovery.py` | `discover` | Daily at `TRAKT_DISCOVERY_TIME` | `TRAKT_SCRIPT_TIMEOUT` |
@@ -454,7 +463,7 @@ Added in v1.12.0, off by default. Turns a Jellyfin favorite (a per-user flag tha
 | Movie | In Radarr on any other profile (incl. the "to" profile) | Tag added → ledger row `tagged`. Profile, monitoring and files untouched |
 | Movie | Not in Radarr (matched by TMDB id) | Logged, skipped, re-checked after 15 min. No ledger row |
 | Series / Season / Episode | Parent series in Sonarr (matched by TVDB id) | `PUT /series/editor` adds the tag to the series → ledger row `tagged`. Quality profile, monitoring and searches untouched |
-| Anything | Already in the ledger | Nothing — never handled twice, never downgraded, un-hearting does nothing |
+| Anything | Already in the ledger | Nothing: this job handles a title once and never downgrades. A heart that was taken off is `keep.py`'s business, which forgets the ledger row |
 
 **Download priority.** An `upgraded` row starts with `priority_state = pending`. Each pass looks the movie up in Radarr's queue; the record's `downloadId` is the SABnzbd `nzo_id`, which is then raised to `FAVORITES_SAB_PRIORITY` (`priority_state = set`; `low` is the one value that lowers it). A paused job is left alone and looked at again later. The queue is read every pass for the first 30 minutes after an upgrade, then every 5 minutes, for up to 30 days (`expired` after that) — so a release Radarr grabs later through its own RSS sync is still prioritised. The job itself never re-searches (except to retry a search command that failed).
 
@@ -474,6 +483,69 @@ Profile names and the tag are resolved by name on use (case- and whitespace-inse
 |---------|---------|
 | `python favorites.py run` | One pass now, honouring `--dry-run`, `FAVORITES_DRY_RUN` and `DRY_RUN` |
 | `python favorites.py status` | List the ledger |
+
+---
+
+## keep.py - What stays
+
+### Purpose
+Added in v1.14.0, off by default (`KEEP_MODE`). Decides from hearts, stars and hand-written tags which titles a cleanup tool may take, and writes the answer as tags to Radarr and Sonarr: `FAVORITES_TAG` protects, `leave-early` lets a title go sooner. It never deletes media. The rules for people are in the [README](README.md#what-stays-stars-and-hearts).
+
+| Module | Part |
+|---|---|
+| `keep.py` | Signals, verdict, tags, film profiles, brakes, commands. Writes `keep_signals` and `keep_titles` |
+| `trakt_ratings.py` | Copies the ratings of the Trakt account to `trakt_ratings`. A rating of 3, 7 or 10 at exactly 00:00:00 is a thumb of a streaming app and never decides anything |
+| `people.py` | Who is who: the Jellyfin account behind `AI_PROFILE_JELLYFIN_USER`, and each account's number in Seerr. Cached for 10 minutes; a failed read is not cached |
+| `maintainerr.py` | Client for Maintainerr: read the rules and "Leaving Soon", start a rule run. It never adds a title |
+| `housekeeping.py` | Small background jobs in a child process of their own: `stars` and `prune` |
+| `favorites.py` | Still does the work after a new heart; `keep.py` uses the same functions for a star |
+
+### The decision
+`verdict()` is a pure function. Signals per title: hearts per account, the `favorites` tag if a person wrote it, the newest star given by hand.
+
+| Order | Situation | Verdict |
+|---|---|---|
+| 1 | A heart of anybody but the star-giver | keep |
+| 2 | The newest signal is a heart, a tag or a star at or above `KEEP_STAR_THRESHOLD` (equal times keep) | keep |
+| 3 | The newest signal is a lower star | let go |
+| 4 | Nothing left | none: the tag comes off if the container wrote it |
+
+"Let go" becomes `leave_early` only if there is a request tag and every request tag starts with the Seerr number of the container (`SEERR_USER_ID`) or of the star-giver. An unknown tag, another person's tag or none: `protection_off`, which takes off the star-giver's heart and the `favorites` tag, and `leave-early` if it is there.
+
+These do nothing:
+- a star from before `stars.on_since` (the moment `KEEP_MODE` first left `off`; a dry run counts),
+- a low star that is older than the date the title was added to Radarr or Sonarr,
+- a `favorites` tag that a person took off in Radarr or Sonarr stays off until a newer heart, star or tag.
+
+### Safety
+- **Unknown is not "gone".** While one Jellyfin account can't be read, nothing is released. While Radarr or Sonarr can't be read, its titles stay as they are. While Seerr or `SEERR_USER_ID` can't be read, nothing leaves early. Keeping goes on. Nothing is released either for a title whose name matches a hearted item without a TMDB or TVDB number, and for every show while a hearted episode has no known show.
+- **A setting that can't be read** (`KEEP_MODE`, `KEEP_STAR_THRESHOLD`) stops the pass with one alert. Its default is `off`, which would release what the stars keep.
+- **`FAVORITES_TAG` has a new name:** `app_state` (`keep:tag`) knows the present name, the ones titles may still carry instead of it (`movie` for Radarr, `show` for Sonarr) and all earlier ones (`old`). A new name is stored before the pass does anything, also in dry run and, once `KEEP_MODE` was used, while it is off. A title that carries only one of those counts as protected, and the new tag is written to it before anything is decided, also if it is held back. What fails is tried again after 1, 5 and then every 15 minutes, with one alert after 3 failures (`keep-rename`). Until every film has it, no film profile is moved. A service whose list can't be read or is empty, or that has no address at the moment, stays open. With a name like a Seerr request tag (`3-name`) `keep.py` does nothing and says so in the log, in `status` and in `validate`. The hearts job still writes such a tag; take it off by hand after correcting the name, or it counts as a request. Earlier names say nothing about who asked for a title, and they come off together with the present one.
+- **Whose tag it is.** The hearts job notes in `app_state` before it writes a tag (`favorites:writing-tag`, counts for an hour after the last try; a note that can't be written does not stop the tag) and when it finds one that was there already (`favorites:found-tag`, written by hand; also under the earlier name while a new one is still being written). This note comes first in every question whose tag it is, and is dropped once the tag is seen to be gone. Once the container has taken its tag off, one that turns up later is somebody's wish (`tag_owner` = `taken`), even while a heart still has to come off.
+- **A heart is gone** after two looks at least 10 minutes apart that find the title without it. If the title itself is missing in Jellyfin (a better copy replaces it), the heart counts as `missing` and still protects. A heart that was off for even one look and is on again is a new heart with a new time.
+- **Stored first, done second.** The verdict is written to `keep_titles` before the first request, and a heart or tag the container takes off is stored as `removing` before that. So a crash never looks like something a person did, and the next pass goes on where it stopped.
+- **Protection comes first:** all new kept titles get their tag in one request; the tag that lets go comes off last.
+- **Brakes** (`keep.py confirm` lets the held ones go): more than 10 titles that would lose their place within 24 hours; two or more hearts, or all hearts of one account, gone within an hour; more than 10 profile moves in one pass; a film list of 20 or more files without a single Remux. One alert each. What is held stays held until `confirm`, also when only some of the hearts come back, a service was down in between or the tag gets a new name. `undo` ends the hold of titles that would leave early; they stay protected. Keeping is never held back.
+- A title that failed is tried again after 1, 5 and then every 15 minutes, with one alert after 3 failures.
+
+### Dry run
+`KEEP_MODE=dry-run`, or `on` while `DRY_RUN` or `FAVORITES_DRY_RUN` is true. No request that writes. `keep_signals`, `trakt_ratings` and small notes in `app_state` are stored; `keep_titles` and `favorite_items` are not. Each planned change is logged once and kept in `keep:preview`.
+
+### Where it runs
+- `keep.check()` is a step of the playback loop, right after `favorites` (60 s in total, at most every `FAVORITES_CHECK_INTERVAL_SECONDS`). A quiet pass costs one Jellyfin request per account. The lists of Radarr and Sonarr are used for 15 minutes and read again before anything changes, or when a heart or star belongs to a title they don't have.
+- Film profiles (`KEEP_MANAGE_PROFILES`) are looked at every 15 minutes. A film with a Remux file or the tag belongs on `FAVORITES_TO_PROFILE`, any other on `FAVORITES_FROM_PROFILE`. Films on another profile, with an unknown file quality or with a download in Radarr's queue are left alone. No search.
+- `housekeeping.py` runs after every poll in a child process (never two at once, stopped after 15 minutes). `stars` asks Trakt whether a rating changed and reads the lists if so, once a day anyway, and while a removed star waits for its second look 10 minutes later. It is skipped while `KEEP_MODE` or `KEEP_STAR_THRESHOLD` is `off`. `prune` deletes old rows of `job_runs` once a day.
+- After a tag changed, Maintainerr's rules are started for that type, at most every 10 minutes. 30 minutes after a title was kept, `keep.py` looks whether it has left "Leaving Soon" and alerts if not: Maintainerr does not look at tags again when it deletes.
+
+### CLI Commands
+| Command | Purpose |
+|---------|---------|
+| `python keep.py preview` | What a pass would do now, on a copy of the database in memory. Only reads |
+| `python keep.py status` | Decisions, what is still to be written, what a brake holds |
+| `python keep.py old-stars` | Titles you have with a star at or above the threshold from before the switch-on. Only reads |
+| `python keep.py confirm` | Let go what the brakes hold; the loop does it within a minute, film profiles within 15 |
+| `python keep.py undo` | Take `leave-early` off everywhere, for going back. Set `KEEP_MODE=off` first |
+| `python housekeeping.py run` | Run the background jobs that are due |
 
 ---
 
@@ -585,6 +657,7 @@ Defaults and meaning are in the [README table](./README.md#environment-variables
 | AI discovery | `GEMINI_API_KEY`, `AI_MODEL`, `AI_WEB_SEARCH`, `AI_HISTORY_ITEMS`, `AI_SUGGESTIONS_MULTIPLIER`, `AI_TIMEOUT_SECONDS`, `AI_MIN_RATING`, `AI_MIN_VOTES` | `trakt_discovery.py` |
 | Taste profile | `AI_PROFILE`, `AI_PROFILE_JELLYFIN_USER`, `AI_PROFILE_HALF_LIFE_DAYS` | `trakt_discovery.py`, `taste_profile.py` |
 | Favorites | `FAVORITES_ENABLED`, `FAVORITES_DRY_RUN`, `FAVORITES_FROM_PROFILE`, `FAVORITES_TO_PROFILE`, `FAVORITES_TAG`, `FAVORITES_TAG_SERIES`, `FAVORITES_SAB_PRIORITY`, `FAVORITES_CHECK_INTERVAL_SECONDS`, `FAVORITES_JELLYFIN_USER_IDS` | `favorites.py` |
+| What stays | `KEEP_MODE`, `KEEP_STAR_THRESHOLD`, `KEEP_MANAGE_PROFILES`, `MAINTAINERR_URL` | `keep.py`, `trakt_ratings.py`, `maintainerr.py` |
 | Alerts | `ALERT_WEBHOOK_URL`, `ALERT_EMAIL_TO`, `ALERT_EMAIL_FROM`, `ALERT_EMAIL_SUBJECT_PREFIX`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_USE_TLS` | `alerts.py`, `trakt_discovery.py` |
 
 Not on the settings page, because they shape the container or are only meant for tests and rescue work:
@@ -649,7 +722,7 @@ Both filters are **shows only** — movies are deliberately excluded because the
 
 Both filters run if both are set. Either skip wins. Skip reasons recorded in `trakt_discovered.action`: `skipped_disallowed_network` and `skipped_disallowed_provider` respectively.
 
-Premium bypass (`TRAKT_PREMIUM_BYPASS_FILTERS`) is not meant to apply to either — subscription overlap isn't quality-dependent. **Known fault:** `check_tmdb_filters()` stops at the first filter that fails. A show that fails the *status* filter and passes through the bypass is therefore not checked against the filters after it: show type, networks, providers, seasons and original language.
+Premium bypass (`TRAKT_PREMIUM_BYPASS_FILTERS`) applies to neither: subscription overlap isn't quality-dependent. A show whose *status* is bypassed is still checked against every other filter (until v1.13.4 the filters after the status were skipped for it).
 
 ---
 
@@ -733,6 +806,10 @@ key TEXT PRIMARY KEY, value TEXT, updated_at TEXT
 -- "service:<name>" last good and first bad answer: {"ok", "down", "problem"}
 -- "every:<key>", "once:<name>"   written by claim_every() and once()
 -- "repair:missed-episodes"   the one-time repair of v1.13.4: counts and what is still open, numbers only. Owner: media_automation.py
+-- "stars.on_since"   stars given before this moment do nothing. Owner: trakt_ratings.py
+-- "trakt.ratings-seen"   per type: Trakt's last change and our last read. Owner: trakt_ratings.py
+-- "keep:<name>" notes of keep.py: accounts read once, episode hearts, films waiting for their search, what the
+--               brakes hold, the last confirm, the preview of a dry run, when Maintainerr's rules ran
 -- "trakt:auth"     how the last renewal of the stored sign-in went: {"token" (short hash), "kind", "reason", "dead", "next_attempt"}. Owner: trakt_client.py
 ```
 
@@ -742,6 +819,38 @@ id INTEGER PRIMARY KEY, job TEXT, subject TEXT, started_at TEXT, finished_at TEX
 ok INTEGER, dry_run INTEGER, detail TEXT
 -- job: "discovery"
 -- detail: JSON with counts and short reasons, never titles or names, e.g. {"requested": 4}
+```
+
+**`trakt_ratings`** (v1.14.0) - The stars and thumbs of the connected Trakt account. Owner: `trakt_ratings.py`
+```sql
+media_type TEXT ('movie' | 'show'), trakt_id INTEGER, tmdb_id INTEGER, tvdb_id INTEGER, title TEXT,
+rating INTEGER, rated_at TEXT,           -- what Trakt says now; NULL once the star is removed
+is_thumb INTEGER,                        -- 1 = sent by a streaming app, never decides anything
+hand_rating INTEGER, hand_rated_at TEXT, -- newest star given by hand; a thumb never overwrites it
+gone_since TEXT, changed_at TEXT
+PRIMARY KEY (media_type, trakt_id)
+```
+
+**`keep_signals`** (v1.14.0) - Hearts per account and `favorites` tags written by hand. Owner: `keep.py`
+```sql
+media_type TEXT, ext_id INTEGER,         -- TMDB id of a movie, TVDB id of a show
+source TEXT ('heart' | 'tag'), account TEXT (Jellyfin user id | 'hand'),
+state TEXT,                              -- 'on' | 'missing' | 'removing' | 'gone' | 'off'
+since TEXT, gone_since TEXT, seen_at TEXT
+PRIMARY KEY (media_type, ext_id, source, account)
+```
+
+**`keep_titles`** (v1.14.0) - What was decided about a title and whether it is done. Owner: `keep.py`
+```sql
+media_type TEXT, ext_id INTEGER, arr_id INTEGER, title TEXT,
+verdict TEXT,                            -- 'keep' | 'leave_early' | 'protection_off' | 'none'
+reason TEXT, kept_since TEXT, decided_at TEXT,
+applied_at TEXT,                         -- NULL = still to be written to Radarr/Sonarr
+tag_owner TEXT ('container' | 'hand' | 'released' | 'taken'),
+held TEXT,                               -- why a brake holds it back
+check_after TEXT,                        -- when to look whether a kept title has left "Leaving Soon"
+attempts INTEGER, last_error TEXT
+PRIMARY KEY (media_type, ext_id)
 ```
 Index: `ix_job_runs_job` on `(job, started_at)`.
 
@@ -764,7 +873,7 @@ Every request to Jellyfin carries `Authorization: MediaBrowser Token="<key>"` (J
 |----------|--------|-------|
 | `/series`, `/series/{id}`, `/series?tvdbId={id}` | GET | List / get series |
 | `/seasonpass` | POST | Switch seasons on or off. Changes only the season flags; `PUT /series/{id}` would also set every episode |
-| `/series/editor` | PUT | Add the favorites tag |
+| `/series/editor` | PUT | Add or remove the tags `favorites` and `leave-early` |
 | `/episode?seriesId={id}` | GET | Get episodes |
 | `/episode/{id}` | PUT | Monitor one episode (catch-up) |
 | `/episode/monitor` | PUT | Monitor many episodes at once (new series, season unlock, repair) |
@@ -781,9 +890,9 @@ Every request to Jellyfin carries `Authorization: MediaBrowser Token="<key>"` (J
 ### Radarr (optional)
 | Endpoint (`/api/v3`) | Method | Usage |
 |----------|--------|-------|
-| `/movie` | GET | Movies you have, for the AI's do-not-suggest list |
+| `/movie` | GET | Movies you have: the AI's do-not-suggest list, tags, profiles and file quality for `keep.py` |
 | `/movie?tmdbId={id}`, `/movie/{id}` | GET | Find a hearted movie, check a change |
-| `/movie/editor` | PUT | Set quality profile, monitoring and tag |
+| `/movie/editor` | PUT | Set quality profile and monitoring, add or remove tags |
 | `/qualityprofile` | GET | Resolve profile names |
 | `/tag` | GET, POST | Find / create the favorites tag |
 | `/command` | POST | `MoviesSearch`, `ManualImport` |
@@ -795,6 +904,8 @@ Every request to Jellyfin carries `Authorization: MediaBrowser Token="<key>"` (J
 |----------|-------|
 | `/Users`, `/Users/{id}` | Find a user by name; user info |
 | `/Users/{id}/Items` | Watched episodes, favorites, play state for the taste profile |
+| `/Items?userId={id}` | Hearts, and which titles are there (`keep.py`) |
+| `/UserFavoriteItems/{id}?userId={id}` (DELETE) | Take the star-giver's own heart off after a low star |
 | `/Users/{id}/Items/{id}`, `/Items/{id}` | A show's TVDB id |
 | `/Sessions` | Active playback |
 | `/System/Info` | `validate`, check for silent stops |
@@ -804,6 +915,7 @@ Every request to Jellyfin carries `Authorization: MediaBrowser Token="<key>"` (J
 |----------|-------|
 | `/request` | List / create requests |
 | `/tv/{tmdb_id}`, `/movie/{tmdb_id}` | Is the title available or requested? |
+| `/user`, `/auth/me` | Whose number a request tag starts with (`people.py`) |
 | `/status` | `validate` |
 | `/settings/main` | Check for silent stops (needs a valid key, `/status` does not) |
 
@@ -814,6 +926,15 @@ Every request to Jellyfin carries `Authorization: MediaBrowser Token="<key>"` (J
 | `queue` + `name=priority` | Set priority: -1 low, 0 normal, 1 high, 2 force. Any priority change also resumes a paused job |
 | `version` | `validate` |
 
+### Maintainerr (optional)
+| Endpoint (`/api`) | Method | Usage |
+|----------|--------|-------|
+| `/rules?activeOnly=true` | GET | Rule groups: days, notice, tags they look at |
+| `/rules/{id}/execute` | POST | Run the rules of one type now (409 = already running) |
+| `/collections/media?collectionId={id}`, `/collections/media/{id}/content/1` | GET | What is in "Leaving Soon" |
+
+No key: Maintainerr has none. Keep it inside your network.
+
 ### Trakt
 | Endpoint | Auth | Usage |
 |----------|------|-------|
@@ -821,7 +942,8 @@ Every request to Jellyfin carries `Authorization: MediaBrowser Token="<key>"` (J
 | `/oauth/device/token` (on `auth.trakt.tv`) | No | Has the code been approved? |
 | `/oauth/token` (on `auth.trakt.tv`) | No | Renew the sign-in |
 | `/users/settings` | Yes | Is the sign-in still accepted? (GUI) |
-| `/sync/last_activities` | Yes | `validate` |
+| `/sync/last_activities` | Yes | `validate`; has a rating changed? |
+| `/sync/ratings/{type}s` | Yes | Stars and thumbs (all pages) |
 | `/recommendations/{type}s` | Yes | Recommendations |
 | `/users/me/watchlist/{type}s` | Yes | Watchlist (all pages) |
 | `/users/me/watched/{type}s` | Yes | Watch history (all pages) |
@@ -873,6 +995,7 @@ Every 15m -> media_automation.py
    -> Season >= 75% of its aired episodes: unlock next, search, boost
 -> Once after the update to v1.13.4: fetch missed episodes
 -> In-progress boost, blocked imports, database cleanup
+Then -> housekeeping.py: stars from Trakt, old rows
 ```
 
 ### Flow 3: Playback Detection
@@ -880,7 +1003,8 @@ Every 15m -> media_automation.py
 Every 45s, inside the scheduler -> check_active_playback
 -> Poll Jellyfin /Sessions
 -> E01 playing of locked season -> unlock, search, wait, boost(force_e02)
--> then the favorites step
+-> then the favorites step: a new heart protects and upgrades
+-> then the keep step: hearts, tags, stars -> verdict -> tags
 ```
 
 ### Flow 4: Trakt Discovery
