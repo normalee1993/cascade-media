@@ -364,7 +364,7 @@ class Household(World):
     # ---- look
     def marks(self, ext):
         """The tags that decide something."""
-        return self.arr(ext).labels(ext) & {"favorites", "loved", "leave-early"}
+        return self.arr(ext).labels(ext) & {"favorites", "loved", "stay", "leave-early"}
 
     def hearts(self, ext):
         items = set(self.items_of(ext))
@@ -1727,6 +1727,54 @@ class NewNameTests(KeepCase):
         self.assertEqual([self.marks(5001), self.marks(5002)], [{"favorites", "loved"}] * 2)
         self.assertEqual({self.decided(ext)["tag_owner"] for ext in (5001, 5002)}, {"container"})
 
+    def test_two_new_names_before_a_pass_got_through(self):
+        """The one in the middle is on the title and must not look like no tag at all."""
+        for way in ("a pass that fails", "a dry run in between", "off in between"):
+            with self.subTest(way):
+                self.move_in()
+                self.set(FAVORITES_TAG="favorites", KEEP_MODE="on")
+                self.home.film(1001, HIS)
+                self.home.film(1002, HERS)
+                self.home.heart(BEN, 1002)
+                self.switch_on()
+                self.set(KEEP_MODE={"a pass that fails": "on", "off in between": "off"}.get(way, "dry-run"))
+                self.rename("loved")
+                if way == "a pass that fails":
+                    self.home.before = lambda call: DOWN if (call.method, call.path) == ("GET", "/api/v3/movie") and \
+                        not call.query else None
+                self.home.heart(BEN, 1001)
+                self.loop(3, tolerate=True)
+                self.home.before = None
+                self.assertIn("loved", self.marks(1001))
+                self.set(KEEP_MODE="on")
+                self.rename("stay")
+                self.loop(40)
+                for ext in (1001, 1002):
+                    self.assertIn("stay", self.marks(ext), ext)
+                    self.assertEqual(self.decided(ext)["tag_owner"], "container")
+
+    def test_a_tag_by_hand_under_the_earlier_name(self):
+        """The new name and a heart come before keep.py has seen it."""
+        self.home.film(1001, BOT)
+        self.home.show(5001, BOT)
+        self.home.film(1002, BOT)
+        self.switch_on()
+        self.home.tag(1001, "favorites")
+        self.home.tag(5001, "favorites")
+        for ext in (1001, 1002, 5001):
+            self.home.heart(ANNA, ext)
+        self.rename("loved")
+        self.loop(20)
+        for ext in (1001, 1002, 5001):
+            self.assertIn("loved", self.marks(ext))
+            self.home.unheart(ANNA, ext)
+        self.loop(40)
+        self.command("confirm")                          # three hearts at once are held back
+        self.loop(20)
+        for ext in (1001, 5001):
+            self.assertIn("loved", self.marks(ext), "a person had tagged it")
+        self.assertNotIn("loved", self.marks(1002), "only the heart had")
+
     def test_a_name_like_a_request_tag_is_refused(self):
         self.home.film(1001, BOT)
         self.home.heart(ANNA, 1001)
@@ -1801,6 +1849,29 @@ class NewNameTests(KeepCase):
 
 
 class WhoseTagTests(KeepCase):
+    def test_a_list_of_tags_that_can_not_be_used(self):
+        """It must not count as "that tag does not exist" while our own tag comes off."""
+        for bad in BAD_ANSWERS:
+            with self.subTest(bad):
+                self.move_in()
+                self.home.film(1001, BOT)
+                self.home.heart(ANNA, 1001)
+                self.switch_on()
+                self.loop(3)
+                asked = []
+
+                def once(call):
+                    if call.method == "GET" and call.path == "/api/v3/tag" and not asked:
+                        asked.append(call)
+                        return bad
+                self.star(1001, 1)
+                self.home.before = once
+                self.loop(20, tolerate=True)
+                self.home.before = None
+                self.loop(40)
+                self.assertTrue(asked)
+                self.assertLeaving(1001)
+
     """A tag somebody wrote by hand is never taken for ours, and ours never for theirs."""
 
     def test_written_while_the_heart_can_not_come_off(self):
@@ -2356,6 +2427,37 @@ class BrakeTests(KeepCase):
         self.home.radarr.titles[kept["id"]] = kept  # it comes back, and waits as before
         self.loop(20)
         self.assertEqual((self.marks(1012), self.open_alerts()), (set(), {"alert:keep-held-leaving"}))
+
+    def test_held_titles_that_are_deleted_on_the_same_day(self):
+        """They never lost anything, so they don't count for the brake either."""
+        exts = range(1001, 1013)
+        for ext in (*exts, 1020):
+            self.home.film(ext, BOT)
+        self.switch_on()
+        for ext in exts:
+            self.star(ext, 1)
+        self.loop(3)
+        self.delete(*exts)
+        self.loop(20)
+        self.star(1020, 1)
+        self.loop(3)
+        self.assertLeaving(1020)
+        self.one_alert()
+
+    def test_an_empty_list_says_nothing_about_held_titles(self):
+        for ext in range(1001, 1013):
+            self.home.film(ext, BOT)
+        self.switch_on()
+        for ext in range(1001, 1013):
+            self.star(ext, 1)
+        self.loop(3)
+        self.home.before = lambda call: Answer(200, []) if (call.method, call.path) == (
+            "GET", "/api/v3/movie") and not call.query else None
+        self.loop(40)
+        self.assertEqual(self.open_alerts(), {"alert:keep-held-leaving"})
+        self.home.before = None
+        self.loop(20)
+        self.one_alert()
 
     def test_hearts_that_are_held_on_deleted_titles_need_no_yes(self):
         for ext in (1001, 1002, 1003):

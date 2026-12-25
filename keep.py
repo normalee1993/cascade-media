@@ -167,6 +167,13 @@ def _tag_names(conn):
     return {"name": name, **{part: sorted({*names[part], names["name"]} - {name}) for part in parts}}
 
 
+def _note_name(conn, chosen):
+    """Store a new name of FAVORITES_TAG at once, whatever this pass may do and
+    however it ends: a name we never knew would look like no tag at all later."""
+    if (chosen != "off" or db.get_state(conn, TAG_KEY)) and not _tag_problem():
+        _set_state(conn, TAG_KEY, _tag_names(conn))
+
+
 def _tag_problem():
     """Why nothing can be done with the configured tag, or None."""
     if not favorites._TAG_RE.match(favorites.FAVORITES_TAG):
@@ -288,9 +295,10 @@ class _Pass:
             (kind, _plain(title["title"])) in read["nameless"] for read in reads)
 
     def there(self, key):
-        """Is the title in Radarr or Sonarr? None = the list could not be read."""
+        """Is the title in Radarr or Sonarr? None = unknown: the list could not be read,
+        or it is empty, which is more likely a fault than the truth."""
         titles = self.library.get(key[0])
-        return None if titles is None else key[1] in titles
+        return key[1] in titles if titles else None
 
     def stopping(self):
         return self.stop_event is not None and self.stop_event.is_set()
@@ -926,7 +934,7 @@ def _admit(p, items):
     keys = {item["key"] for item in new}
     recent = sum(1 for key, row in p.rows.items() if key not in keys and key not in confirmed and (
         # These wait for the same yes, however old they are. A title that is no longer there needs none.
-        (row["held"] == HELD_LEAVING and p.there(key) is not False) or (
+        p.there(key) is not False if row["held"] == HELD_LEAVING else (
             (row["verdict"] == "leave_early" or (row["verdict"] != "keep" and row["kept_since"]))
             and after < (_moment(row["decided_at"]) or p.now) <= p.now + timedelta(hours=1))))
     if new and recent + len(new) > LEAVING_LIMIT:
@@ -1347,6 +1355,7 @@ def check(conn, session=None, stop_event=None, force=False):
     alerts.resolve(conn, "keep-setting")
     chosen = mode()
     trakt_ratings.note_mode(conn, chosen)
+    _note_name(conn, chosen)
     if chosen == "off":
         _switched_off(conn)
         return None

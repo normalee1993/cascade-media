@@ -285,6 +285,17 @@ def _note_found_tag(conn, media_type, ext_id, info):
         db.set_state(conn, FOUND_TAGS_KEY, found + [[media_type, ext_id]])
 
 
+def _note_earlier_tag(conn, app, media_type, ext_id, title, info, session=None):
+    """The same for a tag under a name FAVORITES_TAG had before: once the present
+    one is written next to it, nobody could tell any more that a person wrote it."""
+    row = _query(conn, "SELECT value FROM app_state WHERE key='keep:tag'")  # written by keep.py
+    names = json.loads(row[0][0]) if row else None
+    earlier = {names["name"], *names["old"]} - {FAVORITES_TAG} if names else set()
+    if earlier and title.get("tags") and \
+            {number for name, number in _tags(app, session) if name in earlier}.intersection(title["tags"]):
+        _note_found_tag(conn, media_type, ext_id, info)
+
+
 def found_tags(conn):
     """[[media_type, ext_id]] of the titles whose tag a person wrote before their heart came."""
     row = _query(conn, "SELECT value FROM app_state WHERE key=?", (FOUND_TAGS_KEY,))
@@ -479,12 +490,15 @@ def resolve_profiles(session=None, use_cache=True):
 def find_tag(app, session=None, label=None):
     """Return the id of a tag (the favorites tag by default) in `app`
     ('radarr'/'sonarr'), or None."""
-    get = ma.radarr_get if app == "radarr" else ma.sonarr_get
-    tags = get("/tag", session=session)
-    for tag in tags if isinstance(tags, list) else []:
-        if str(tag.get("label", "")).lower() == (label or FAVORITES_TAG):
-            return tag.get("id")
-    return None
+    return next((number for name, number in _tags(app, session) if name == (label or FAVORITES_TAG)), None)
+
+
+def _tags(app, session=None):
+    """[(name, id)] of every tag in `app`. An answer that can't be used is an error, not "no tags"."""
+    tags = (ma.radarr_get if app == "radarr" else ma.sonarr_get)("/tag", session=session)
+    if not isinstance(tags, list):
+        raise RuntimeError(f"no usable list of tags from {app.capitalize()}")
+    return [(str(tag.get("label", "")).lower(), tag.get("id")) for tag in tags]
 
 
 def ensure_tag(app, session=None, label=None):
@@ -545,6 +559,7 @@ def process_movie(conn, tmdb_id, info, refs, dry, session=None):
             return "would_tag"
         tag_id = ensure_tag("radarr", session=session)
         if tag_id not in (movie.get("tags") or []):
+            _note_earlier_tag(conn, "radarr", "movie", tmdb_id, movie, info, session)
             _note_writing_tag(conn, "movie", tmdb_id)
             ma.radarr_put("/movie/editor", {
                 "movieIds": [movie_id], "tags": [tag_id], "applyTags": "add",
@@ -567,6 +582,7 @@ def process_movie(conn, tmdb_id, info, refs, dry, session=None):
 
     tag_id = ensure_tag("radarr", session=session)
     if tag_id not in (movie.get("tags") or []):
+        _note_earlier_tag(conn, "radarr", "movie", tmdb_id, movie, info, session)
         _note_writing_tag(conn, "movie", tmdb_id)
     elif not unfinished:
         _note_found_tag(conn, "movie", tmdb_id, info)
@@ -759,6 +775,7 @@ def process_series(conn, tvdb_id, info, dry, session=None):
         return "would_tag"
     tag_id = ensure_tag("sonarr", session=session)
     if tag_id not in (show.get("tags") or []):
+        _note_earlier_tag(conn, "sonarr", "series", tvdb_id, show, info, session)
         _note_writing_tag(conn, "series", tvdb_id)
         ma.sonarr_put("/series/editor", {
             "seriesIds": [show["id"]], "tags": [tag_id], "applyTags": "add",
