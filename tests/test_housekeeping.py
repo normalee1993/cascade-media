@@ -163,7 +163,24 @@ class JobTests(JobCase):
 
     def test_the_jobs_of_this_release(self):
         self.assertEqual({name: (seconds, limit) for name, seconds, limit, _ in housekeeping.STEPS},
-                         {"stars": (0, 60), "blocks": (DAY, 60), "prune": (DAY, 30)})
+                         {"stars": (0, 60), "blocks": (DAY, 60), "viewing": (3600, 120), "prune": (DAY, 30)})
+
+    def test_the_viewing_log_is_looked_at_every_hour(self):
+        """Its own answer is what the step says, and a fault in it stops nobody."""
+        with patch.object(housekeeping.viewing_log, "upkeep") as job:
+            for wait, answer, want, runs in ((0, "ok", "ok", 1), (15, "ok", "not due", 1), (46, "failed", "failed", 2),
+                                             (61, RuntimeError("no luck"), "failed", 3), (61, "not due", "not due", 4)):
+                self.later(minutes=wait)
+                job.side_effect = [answer]
+                with self.subTest(runs=runs, wait=wait):
+                    out = self.run_all()
+                    self.assertEqual((out["viewing"], job.call_count), (want, runs))
+                    self.assertIn(out["prune"], ("ok", "not due"))
+
+    def test_nobody_is_recorded_so_trakt_is_not_asked_for_plays(self):
+        with patch.dict(os.environ, {"HISTORY_USERS": "", "KEEP_MODE": "off"}):
+            self.assertEqual(self.run_all()["viewing"], "not due")
+        self.assertEqual(self.trakt.calls, [])
 
     def test_blocks_are_taken_back_whatever_the_queue_guard_is_set_to(self):
         with patch.object(housekeeping.queue_guard, "release_blocks") as job:

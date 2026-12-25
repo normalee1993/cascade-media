@@ -98,6 +98,13 @@ class HowItEnds(JobCase):
         self.assertEqual(jobs.running(), [])
         self.assertEqual(jobs.live_children(), [])
 
+    def test_a_dry_run_from_the_command_line(self):
+        """It reaches every job except one that writes only our own database."""
+        with patch.object(sys, "argv", ["scheduler.py", "--dry-run"]):
+            self.assertEqual(jobs._command(["x.py", "a"])[-2:], ["a", "--dry-run"])
+            self.assertEqual(jobs._command(["x.py", "a"], own=True)[-1], "a")
+        self.assertEqual(jobs._command(["x.py", "a"])[-1], "a")
+
     def test_a_result_can_be_zero_or_empty(self):
         for value in (0, [], {}, False):
             with self.subTest(value=value):

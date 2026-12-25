@@ -609,11 +609,12 @@ class ConfigTest(_Isolated):
 
     def test_the_answer(self):
         config = self.config()
-        self.assertEqual([g["id"] for g in config["groups"]], ["overview", "picked", "stays", "system"])
+        self.assertEqual([g["id"] for g in config["groups"]], ["overview", "picked", "stays", "household", "system"])
         self.assertEqual({s["nav"] for s in config["sections"]}, {g["id"] for g in config["groups"]})
         self.assertEqual(config["version"], version.VERSION)
         self.assertEqual((config["waiting"], config["restart_pending"]), ([], False))
-        self.assertEqual({f["id"] for f in config["features"]}, {"discovery", "hearts", "keep", "profiles", "queue", "imports"})
+        self.assertEqual({f["id"] for f in config["features"]}, {"discovery", "hearts", "keep", "profiles", "queue", "viewlog",
+                                                             "imports"})
         keep = next(s for s in config["sections"] if s["id"] == "favorites")
         self.assertEqual(keep["panels"], ["keep"])
         for field in (f for s in config["sections"] for f in s["fields"]):
@@ -658,12 +659,13 @@ class ConfigTest(_Isolated):
             self.assertEqual(str(real["alerts"]).lower(), shown["SMTP_USE_TLS"], text)
 
     def test_an_empty_page_is_not_sent(self):
-        empty = {"id": "people", "nav": "household", "title": "People", "intro": "x", "panels": [],
+        empty = {"id": "later", "nav": "of-its-own", "title": "Later", "intro": "x", "panels": [],
                  "panels_after": [], "fields": []}
-        with patch.object(schema, "SECTIONS", schema.SECTIONS + [empty]):
+        with patch.object(schema, "SECTIONS", schema.SECTIONS + [empty]), \
+                patch.object(schema, "GROUPS", schema.GROUPS + [{"id": "of-its-own", "title": "Later"}]):
             config = self.config()
-        self.assertNotIn("people", [s["id"] for s in config["sections"]])
-        self.assertNotIn("household", [g["id"] for g in config["groups"]])
+        self.assertNotIn("later", [s["id"] for s in config["sections"]])
+        self.assertNotIn("of-its-own", [g["id"] for g in config["groups"]])
 
     def test_the_restart_notice_clears_when_undone(self):
         self.assertEqual(server.apply_changes({"set": {"RUN_INTERVAL_MINUTES": "20", "TRAKT_MIN_VOTES": "5"}})[0], {})
@@ -680,7 +682,7 @@ class FeaturesTest(_Isolated):
 
     def states(self, saved=None, **running):
         for key in ("DRY_RUN", "TRAKT_DISCOVERY_ENABLED", "FAVORITES_ENABLED", "FAVORITES_DRY_RUN", "KEEP_MODE",
-                    "KEEP_MANAGE_PROFILES", "KEEP_STAR_THRESHOLD", "AUTO_IMPORT_BLOCKED", "QUEUE_GUARD"):
+                    "KEEP_MANAGE_PROFILES", "KEEP_STAR_THRESHOLD", "AUTO_IMPORT_BLOCKED", "QUEUE_GUARD", "HISTORY_USERS"):
             os.environ.pop(key, None)
         os.environ.update(running)
         features.remember_running()
@@ -692,7 +694,7 @@ class FeaturesTest(_Isolated):
 
     def test_a_fresh_container(self):
         self.assertEqual(self.modes(), {"discovery": "off", "hearts": "off", "keep": "off", "profiles": "off",
-                                        "queue": "off", "imports": "on"})
+                                        "queue": "off", "viewlog": "off", "imports": "on"})
 
     def test_hearts_live_while_keep_is_in_dry_run(self):
         modes = self.modes(FAVORITES_ENABLED="true", FAVORITES_DRY_RUN="false", KEEP_MODE="dry-run",
@@ -715,7 +717,18 @@ class FeaturesTest(_Isolated):
                             FAVORITES_DRY_RUN="false", KEEP_MODE="on", QUEUE_GUARD="on")
         self.assertEqual({name: (p["mode"], p["global"]) for name, p in parts.items()},
                          {"discovery": ("dry-run", True), "hearts": ("dry-run", True), "keep": ("dry-run", True),
-                          "profiles": ("off", False), "queue": ("dry-run", True), "imports": ("dry-run", True)})
+                          "profiles": ("off", False), "queue": ("dry-run", True), "viewlog": ("off", False),
+                          "imports": ("dry-run", True)})
+
+    def test_the_viewing_log_never_pretends(self):
+        """It only writes its own table, so a dry run does not stop it, and a change needs no restart."""
+        for general in ("true", "false"):
+            part = self.states(DRY_RUN=general, HISTORY_USERS="ab12" * 8)["viewlog"]
+            self.assertEqual((part["mode"], part["global"], part["own"]), ("on", False, True), general)
+        part = self.states(saved={"HISTORY_USERS": "AB12" * 8})["viewlog"]
+        self.assertEqual((part["mode"], part["waiting"]), ("on", False))
+        self.assertEqual([name for name, other in self.states().items() if other["own"]], ["viewlog"])
+        self.assertEqual(self.states(HISTORY_USERS="Alex Example")["viewlog"]["mode"], "off")  # a name records nobody
 
     def test_dry_run_from_the_command_line_beats_a_saved_setting(self):
         with patch.object(sys, "argv", ["scheduler.py", "--dry-run"]):
@@ -779,7 +792,8 @@ class FeaturesTest(_Isolated):
         parts = self.states(DRY_RUN="true", AUTO_IMPORT_BLOCKED="true", **live)
         self.assertEqual({name: (p["mode"], p["global"]) for name, p in parts.items()},
                          {"discovery": ("on", False), "hearts": ("dry-run", True), "keep": ("dry-run", True),
-                          "profiles": ("off", False), "queue": ("off", False), "imports": ("off", False)})
+                          "profiles": ("off", False), "queue": ("off", False), "viewlog": ("off", False),
+                          "imports": ("off", False)})
         self.assertEqual(features.waiting_keys(), ["DRY_RUN"])
         with patch.object(sys, "argv", ["scheduler.py", "--dry-run"]):
             self.assertEqual(self.modes(DRY_RUN="true", **live)["discovery"], "dry-run")

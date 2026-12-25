@@ -271,6 +271,7 @@ class WhatIsLoaded(unittest.TestCase):
         # A call to Trakt, Jellyfin or Radarr is a POST, so that no other website can start it. The names are
         # the exception; what they answer is kept for a minute.
         self.assertEqual({"/api/overview", "/api/trakt", "/api/keep", "/api/shows/examples", "/api/queue", "/api/estimate", "/api/estimate/inputs",
+                          "/api/people",
                           "/api/lookup/people", "/api/lookup/profiles"},
                          {path for module in panels.MODULES for path in module.GET})
 
@@ -650,8 +651,8 @@ class Parts(PageCase):
 
     def test_a_fresh_install(self):
         self.assertEqual(self.modes(), {"discovery": "off", "hearts": "off", "keep": "off", "profiles": "off",
-                                        "queue": "off", "imports": "on"})
-        self.assertEqual({part["page"] for part in self.found.values()}, {"discovery", "favorites", "downloads"})
+                                        "queue": "off", "viewlog": "off", "imports": "on"})
+        self.assertEqual({part["page"] for part in self.found.values()}, {"discovery", "favorites", "downloads", "people"})
         for part in self.found.values():
             self.assertTrue(part["title"].strip())
             self.assertIs(part["waiting"], False)
@@ -663,7 +664,8 @@ class Parts(PageCase):
 
     def test_everything_live(self):
         self.assertEqual(set(self.modes(**self.HEARTS, KEEP_MODE="on", KEEP_MANAGE_PROFILES="true",
-                                        TRAKT_DISCOVERY_ENABLED="true", QUEUE_GUARD="on").values()), {"on"})
+                                        TRAKT_DISCOVERY_ENABLED="true", QUEUE_GUARD="on",
+                                        HISTORY_USERS=demo_data.ANNA).values()), {"on"})
 
     def test_the_dry_run_of_the_hearts_holds_the_stars_too(self):
         for enabled, hearts in (("true", "dry-run"), ("false", "off")):
@@ -679,9 +681,9 @@ class Parts(PageCase):
 
     def test_the_general_dry_run(self):
         found = self.modes(DRY_RUN="true", **self.HEARTS, KEEP_MODE="on", TRAKT_DISCOVERY_ENABLED="true",
-                           QUEUE_GUARD="on")
+                           QUEUE_GUARD="on", HISTORY_USERS=demo_data.ANNA)
         self.assertEqual(found, {"discovery": "dry-run", "hearts": "dry-run", "keep": "dry-run", "profiles": "off",
-                                 "queue": "dry-run", "imports": "dry-run"})
+                                 "queue": "dry-run", "viewlog": "on", "imports": "dry-run"})
         for name in ("discovery", "hearts", "queue", "imports"):
             self.assertIs(self.found[name]["global"], True, name)
         self.assertIs(self.found["profiles"]["global"], False)
@@ -862,6 +864,79 @@ class EstimatorPanel(PageCase):
         text = self.get(self.enter(scene("demo")), "/api/shows/examples")["text"]
         self.assertIn("4 of 24 episodes, about 21 GB.", text["2-0-1"])  # 4 x (5.5 + 4 + 6) / 3
         self.assertIn("4 of 24 episodes.", self.get(self.enter(scene("empty")), "/api/shows/examples")["text"]["2-0-1"])
+
+
+# ------------------------------------------------------- people and viewing log
+class PeoplePanel(PageCase):
+    """What the panel does with viewing_log.summary(); the counting itself is tested with that module."""
+
+    NUMBERS = {"playing_now": 1, "people": {demo_data.ANNA: {"plays": 4, "last_play": "2026-12-24T20:00:00+00:00"}},
+               "trakt": {"person": demo_data.ANNA, "plays": 9, "bulk": 6, "from": "2024-07-01T20:00:00+00:00",
+                         "to": "2026-12-22T20:00:00+00:00", "read_at": None}}
+
+    def test_nobody_is_recorded(self):
+        for page in (self.enter(container(self.folder())), self.enter(scene("demo"))):
+            self.assertEqual(self.get(page, "/api/people"), {"recording": False, "playing_now": 0, "people": {}, "trakt": None,
+                                                             "job": {"state": "idle"}})
+
+    def test_the_numbers_of_the_log(self):
+        with patch("viewing_log.summary", lambda conn: self.NUMBERS):
+            found = self.get(self.enter(scene("live")), "/api/people")
+        self.assertEqual(found, {**self.NUMBERS, "recording": True, "job": {"state": "idle"}})
+
+    def test_the_demo_with_the_real_summary(self):
+        found = self.get(self.enter(scene("live")), "/api/people")
+        self.assertEqual((found["recording"], found["playing_now"]), (True, 1))
+        self.assertEqual(set(found["people"]), {demo_data.ANNA, demo_data.BEN})
+        for person in found["people"].values():
+            self.assertGreater(person["plays"], 0)
+            self.assertIsNotNone(datetime.fromisoformat(person["last_play"]).tzinfo)
+        self.assertEqual((found["trakt"]["person"], found["trakt"]["bulk"]), (demo_data.ANNA, 6))
+        self.assertGreaterEqual(found["trakt"]["plays"], 8)
+        self.assertLess(found["trakt"]["from"], found["trakt"]["to"])
+        for text in everything(found):  # who watched what is nobody's business here
+            self.assertNotIn(text, (demo_data.WATCHED, demo_data.WOULD_KEEP, "Example Show 2", "Example Show 3"))
+
+    def test_it_can_only_read(self):
+        page = self.enter(scene("live"))
+        for sql, code in (("DELETE FROM watch_events", 500), ("SELECT * FROM a_table_of_later", 200)):
+            with patch("viewing_log.summary", lambda conn: conn.execute(sql).fetchall()):
+                self.assertEqual(page.ask("/api/people")[0], code, sql)
+        self.assertGreater(page_db.rows("SELECT COUNT(*) AS n FROM watch_events")[0]["n"], 0)
+
+    def test_a_tick_counts_without_a_restart(self):
+        page = self.enter(scene("demo"))
+        self.assertEqual(page.save(HISTORY_USERS=demo_data.BEN)["waiting"], [])
+        self.assertTrue(self.get(page, "/api/people")["recording"])
+        page.save(HISTORY_USERS="")
+        self.assertFalse(self.get(page, "/api/people")["recording"])
+
+    def test_copying_the_trakt_history_starts_one_job(self):
+        from webui import jobs
+        page = self.enter(scene("live"))
+        started = []
+
+        def start(name, label, args, **kwargs):
+            started.append((name, args))
+            return len(started) == 1, "busy"
+        with patch.object(jobs, "start", start), patch.object(jobs, "status", lambda name: {"state": "running"}):
+            for _ in range(2):  # the second press finds it running
+                code, data = page.ask("/api/people/trakt", {})
+                self.assertEqual((code, data["job"]), (200, {"state": "running"}))
+        self.assertEqual(started, [("viewing-trakt", ["viewing_log.py", "import", "trakt"])] * 2)
+        with patch.object(jobs, "start", lambda *a, **k: (False, "Something else is still running.")):
+            self.assertEqual(page.ask("/api/people/trakt", {}), (409, {"error": "Something else is still running."}))
+
+    def test_nothing_is_copied_for_nobody(self):
+        from webui import jobs
+        page = self.enter(scene("live"))
+        with patch.object(jobs, "start", side_effect=AssertionError("must not start")):
+            for key in ("HISTORY_USERS", "AI_PROFILE_JELLYFIN_USER"):
+                page.save(**{key: ""})
+                code, data = page.ask("/api/people/trakt", {})
+                self.assertEqual(code, 409, key)
+                self.assertIn("save", data["error"])
+                page.ask("/api/config", {"reset": [key]})
 
 
 if __name__ == "__main__":

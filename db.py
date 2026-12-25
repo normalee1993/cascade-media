@@ -151,6 +151,56 @@ SCHEMA = (
             released_at TEXT,
             PRIMARY KEY (app, download_id)
         )"""),
+    # ---- v1.19.0, owner: viewing_log.py ---------------------------------
+    # One row per play and source.
+    #   person         Jellyfin user id, lower case, no dashes
+    #   source         'jellyfin' | 'jellyfin_log' | 'jellystat' | 'trakt' | 'correction'
+    #   tmdb_id        the film, or the SHOW of an episode; NULL = not known yet
+    #   time_quality   'exact' | 'minute' | 'day' | 'bulk' (a marked list: seen, but the date means nothing)
+    #   minutes        watched, without pauses; NULL = the source does not say
+    #   removed        0 = shown, 1 = gone at the source, 2 = hidden by a correction
+    #   dup_of         id of the row that represents the same play
+    ("watch_events", """
+        CREATE TABLE IF NOT EXISTS watch_events (
+            id INTEGER PRIMARY KEY,
+            person TEXT NOT NULL,
+            source TEXT NOT NULL,
+            source_ref TEXT NOT NULL,
+            media_type TEXT,
+            tmdb_id INTEGER,
+            season INTEGER, episode INTEGER,
+            title TEXT, episode_title TEXT, year INTEGER,
+            item_id TEXT, series_item_id TEXT,
+            started_at TEXT, ended_at TEXT,
+            time_quality TEXT NOT NULL,
+            minutes REAL, runtime_min REAL, max_pct REAL,
+            app TEXT, device TEXT,
+            is_open INTEGER NOT NULL DEFAULT 0,
+            last_seen_at TEXT, last_position REAL,
+            removed INTEGER NOT NULL DEFAULT 0,
+            dup_of INTEGER,
+            looked_up_at TEXT,
+            created_at TEXT NOT NULL,
+            UNIQUE (source, person, source_ref)
+        )"""),
+    ("ix_watch_identity", "CREATE INDEX IF NOT EXISTS ix_watch_identity "
+                          "ON watch_events(person, media_type, tmdb_id, season, episode)"),
+    ("ix_watch_time", "CREATE INDEX IF NOT EXISTS ix_watch_time ON watch_events(person, started_at)"),
+    ("ix_watch_open", "CREATE INDEX IF NOT EXISTS ix_watch_open ON watch_events(person) WHERE is_open = 1"),
+    # What everybody else reads. opened, finished: 1, 0 or NULL = not known.
+    ("watch_plays", """
+        CREATE VIEW IF NOT EXISTS watch_plays AS
+        SELECT id, person, source, media_type, tmdb_id, season, episode, title, episode_title, year,
+               COALESCE(started_at, ended_at) AS played_at, time_quality, minutes, runtime_min, max_pct, app,
+               CASE WHEN time_quality = 'bulk' THEN NULL
+                    WHEN minutes IS NULL THEN CASE WHEN source IN ('trakt', 'correction', 'netflix') THEN 1 END
+                    WHEN minutes >= MIN(10.0, COALESCE(runtime_min, 20.0) / 2.0) THEN 1
+                    ELSE 0 END AS opened,
+               CASE WHEN time_quality = 'bulk' OR max_pct IS NULL THEN NULL
+                    WHEN max_pct >= 80 THEN 1
+                    ELSE 0 END AS finished
+        FROM watch_events
+        WHERE dup_of IS NULL AND removed = 0"""),
 )
 
 # What prune() deletes: (table, SQL with one ? for the cutoff time, days to keep).

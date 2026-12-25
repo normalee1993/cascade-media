@@ -48,21 +48,23 @@ PASSWORD = "correct-horse-demo"
 KEY = "demo-key-0123456789abcdef"  # of every invented service; must never leave the server
 STATIC = os.path.join(ROOT, "webui", "static")
 
-_PROFILES = {"FAVORITES_FROM_PROFILE": demo_data.PROFILES[0], "FAVORITES_TO_PROFILE": demo_data.PROFILES[1],
-             "FAVORITES_JELLYFIN_USER_IDS": demo_data.ANNA, "KEEP_STAR_THRESHOLD": "8"}
+_COMMON = {"FAVORITES_FROM_PROFILE": demo_data.PROFILES[0], "FAVORITES_TO_PROFILE": demo_data.PROFILES[1],
+           "FAVORITES_JELLYFIN_USER_IDS": demo_data.ANNA, "KEEP_STAR_THRESHOLD": "8",
+           "JELLYFIN_USER_IDS": f"{demo_data.ANNA},{demo_data.BEN}"}
 
 # name -> which database (None = there is no file yet), the settings the container was started with
 Scene = collections.namedtuple("Scene", "database settings")
 SCENES = {
     "empty": Scene(None, {}),
-    "demo": Scene("dry", {**_PROFILES, "DRY_RUN": "true", "TRAKT_DISCOVERY_ENABLED": "true", "FAVORITES_ENABLED": "true",
+    "demo": Scene("dry", {**_COMMON, "DRY_RUN": "true", "TRAKT_DISCOVERY_ENABLED": "true", "FAVORITES_ENABLED": "true",
                           "FAVORITES_DRY_RUN": "false", "KEEP_MODE": "dry-run", "QUEUE_GUARD": "dry-run",
                           "TRAKT_CLIENT_ID": "demo-client", "SEERR_USER_ID": "3"}),
-    "live": Scene("live", {**_PROFILES, "TRAKT_DISCOVERY_ENABLED": "true", "FAVORITES_ENABLED": "true",
+    "live": Scene("live", {**_COMMON, "TRAKT_DISCOVERY_ENABLED": "true", "FAVORITES_ENABLED": "true",
                            "FAVORITES_DRY_RUN": "false", "KEEP_MODE": "on", "KEEP_MANAGE_PROFILES": "true", "QUEUE_GUARD": "on",
-                           "TRAKT_CLIENT_ID": "demo-client", "SEERR_USER_ID": "3"}),
+                           "TRAKT_CLIENT_ID": "demo-client", "HISTORY_USERS": f"{demo_data.ANNA},{demo_data.BEN}",
+                           "AI_PROFILE_JELLYFIN_USER": "Anna Example", "SEERR_USER_ID": "3"}),
     # Stars were on, then switched off: some titles still carry the tag.
-    "off": Scene("live", {**_PROFILES, "KEEP_MODE": "off"}),
+    "off": Scene("live", {**_COMMON, "KEEP_MODE": "off"}),
 }
 
 

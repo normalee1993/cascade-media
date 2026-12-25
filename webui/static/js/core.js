@@ -28,6 +28,7 @@
 //              App.savedValue(key)               its saved value, or its default
 //              App.effective(key)                the same, with changes that are not saved yet
 //              App.fill({KEY: value})            put values into fields, not saved yet
+//              App.namesFor(field)               Promise of {items: [{value, label}], fault}, see js/fields.js
 //              App.feature(id)                   one entry of config.features
 //              App.go(section, key)              open a page, and focus a setting on it
 //              App.restart(), App.save()

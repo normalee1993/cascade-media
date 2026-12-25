@@ -7,6 +7,7 @@ remember_running() keeps those values at the start, and a changed one waits.
 """
 
 import os
+import re
 import sys
 
 from . import overlay, schema
@@ -92,6 +93,12 @@ def _queue():
     return chosen if chosen in schema.MODES else "off"
 
 
+def _viewing():
+    # Read live, and a dry run doesn't matter to it. A name that was typed records nobody.
+    ids = _next("HISTORY_USERS", overlay.load()).split(",")
+    return "on" if any(re.fullmatch("[0-9a-f]{32}", person.strip().replace("-", "").lower()) for person in ids) else "off"
+
+
 def _imports():
     return "on" if _next("AUTO_IMPORT_BLOCKED", overlay.load()) == "true" else "off"  # read by the poll only
 
@@ -115,6 +122,7 @@ def _both_profiles():
 
 # keys: what the part depends on; the page says so while one of them waits for a restart.
 # fresh: the work is done by a new process each time, so a saved dry run counts there at once.
+# own: it only writes its own table, so a dry run doesn't matter to it.
 FEATURES = (
     {"id": "discovery", "title": "Nightly picks", "page": "discovery", "mode": _discovery, "note": _nightly,
      "keys": ("TRAKT_DISCOVERY_ENABLED", "TRAKT_DISCOVERY_TIME", "TRAKT_DISCOVERY_TZ"), "fresh": True},
@@ -129,28 +137,31 @@ FEATURES = (
               "FAVORITES_TO_PROFILE", "DRY_RUN")},
     {"id": "queue", "title": "Repeated and refused downloads", "page": "downloads", "mode": _queue, "note": lambda: "",
      "keys": ("QUEUE_GUARD", "DRY_RUN")},
+    {"id": "viewlog", "title": "Viewing log", "page": "people", "mode": _viewing, "note": lambda: "",
+     "keys": ("HISTORY_USERS",), "own": True},
     {"id": "imports", "title": "Stuck imports", "page": "downloads", "mode": _imports, "note": lambda: "",
      "keys": ("AUTO_IMPORT_BLOCKED",), "fresh": True},
 )
 
 
 def states():
-    """[{"id", "title", "page", "mode", "note", "waiting", "global"}] for the page.
+    """[{"id", "title", "page", "mode", "note", "waiting", "global", "own"}] for the page.
 
     mode     'off' | 'dry-run' | 'on', as it runs now
     waiting  a saved change of this part starts after a restart
     global   the general DRY_RUN turned 'on' into 'dry-run'
+    own      it only writes its own table
     """
     changed, out = set(waiting_keys()), []
     dry_run = {True: _next("DRY_RUN", overlay.load()) == "true", False: value("DRY_RUN") == "true"}  # by `fresh`
     for part in FEATURES:
         mode = part["mode"]()
-        dry = dry_run[bool(part.get("fresh"))]
+        dry = dry_run[bool(part.get("fresh"))] and not part.get("own")
         out.append({"id": part["id"], "title": part["title"], "page": part["page"],
                     "mode": "dry-run" if mode == "on" and dry else mode,
                     "note": part["note"]() if mode != "off" else "",
                     "waiting": bool(changed.intersection(part["keys"])),
-                    "global": mode == "on" and dry})
+                    "global": mode == "on" and dry, "own": bool(part.get("own"))})
     return out
 
 

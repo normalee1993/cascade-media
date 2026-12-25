@@ -29,10 +29,12 @@ _jobs = {}   # name -> its state, see _new()
 _procs = {}  # name -> the live child
 
 
-def _command(args):
+def _command(args, own=False):
     command = [sys.executable, "-u", os.path.join(APP_DIR, args[0]), *args[1:]]
     # A child applies the page's settings itself, so a saved DRY_RUN=false would win there.
-    return [*command, "--dry-run"] if "--dry-run" in sys.argv[1:] and "--dry-run" not in command else command
+    # `own`: it writes nothing but our own database, and a dry run does not stop that.
+    return [*command, "--dry-run"] if "--dry-run" in sys.argv[1:] and "--dry-run" not in command and not own \
+        else command
 
 
 def _new(label, heavy):
@@ -40,9 +42,10 @@ def _new(label, heavy):
             "started": time.time(), "seconds": 0, "result": None, "error": None, "cancelled": False}
 
 
-def start(name, label, args, timeout=900, stdin=None, heavy=True):
+def start(name, label, args, timeout=900, stdin=None, heavy=True, own=False):
     """Start a job. Returns (ok, message). One job per name and one heavy job in
-    all run at a time, because the container has little memory. `stdin`: bytes."""
+    all run at a time, because the container has little memory. `stdin`: bytes.
+    `own`: the job only writes our own database, so a dry run does not hold it back."""
     with _lock:
         busy = next((job for other, job in _jobs.items() if job["state"] == "running"
                      and (other == name or (heavy and job["heavy"]))), None)
@@ -50,7 +53,7 @@ def start(name, label, args, timeout=900, stdin=None, heavy=True):
             return False, f"{busy['label']} is still running. Try again when it has finished."
         job = _jobs[name] = _new(label, heavy)
     try:
-        proc = subprocess.Popen(_command(args), cwd=APP_DIR, stdout=subprocess.PIPE, start_new_session=True,
+        proc = subprocess.Popen(_command(args, own), cwd=APP_DIR, stdout=subprocess.PIPE, start_new_session=True,
                                 stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL)
     except OSError as e:
         _finish(name, job, None, f"Could not start: {e.strerror or type(e).__name__}")
