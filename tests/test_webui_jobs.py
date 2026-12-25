@@ -153,6 +153,19 @@ class WhileItRuns(JobCase):
         self.assertFailed(self.ended())
         self.wait(lambda: not alive(pid), "the process is still there")
 
+    def test_what_the_script_started_goes_with_it(self):
+        """It holds the script's stdout, so the job would run until it ends by itself."""
+        for how in ("cancel", "time limit"):
+            for ends in ("time.sleep(60)", ""):  # the script itself may be gone already
+                with self.subTest(how=how, script=ends or "has ended"):
+                    self.begin("import subprocess\nchild = subprocess.Popen(['sleep', '60'])\n"
+                               f"say(phase='Reading', pid=0, done=child.pid)\n{ends}", timeout=60 if how == "cancel" else 0.4)
+                    state = self.wait(lambda: jobs.status("example").get("done") and jobs.status("example"))
+                    if how == "cancel":
+                        jobs.cancel("example")
+                    self.assertFailed(self.ended())
+                    self.wait(lambda: not alive(state["done"]), "what it started is still there")
+
     def test_a_script_that_will_not_stop(self):
         self.begin("signal.signal(signal.SIGTERM, signal.SIG_IGN)\n" + ENDLESS)
         _, pid = self.reads()

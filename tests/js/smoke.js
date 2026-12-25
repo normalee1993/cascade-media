@@ -66,6 +66,24 @@ const saveBarOpen = (b) => { const bar = b.$("#savebar"); return !!bar && isShow
 const save = async (b) => { const before = posts(b, "/api/config").length; await b.press(b.$("#btn-save")); return posts(b, "/api/config").slice(before).map((r) => r.body); };
 const control = (b, key) => b.document.getElementById("f-" + key);
 
+// -- the storage estimator
+const INPUTS = "/api/estimate/inputs", REFRESH = "/api/estimate/refresh", pendingOf = (values) => JSON.stringify(Object.entries(values).sort());
+const lastQuestion = (b) => (b.requests.filter((r) => r.path === "/api/estimate").pop() || { query: "" }).query;
+/** From now on the server says this about what was read. */
+function inputsNow(answer, more, read) {
+  const [, now] = copy(answer.answers[INPUTS]);
+  answer.answers[INPUTS] = [200, { ...now, ...more, inputs: { ...now.inputs, ...read } }];
+}
+/** The open page. `job` is what the first reading brings it to, `first` what is true before that. */
+async function estimator(answer, job, read, first) {
+  inputsNow(answer, first, read);
+  answer.answers["POST " + REFRESH] = () => { inputsNow(answer, job); return answer.answers[INPUTS]; };
+  if (job && job.old === false) inputsNow(answer, job);
+  const b = await open(answer);
+  await go(b, "estimator");
+  return b;
+}
+
 /** The words of the page itself, without the names and explanations of settings. */
 function ownWords(b, cfg) {
   const given = new Set(cfg.sections.flatMap((s) => [s.title, s.intro, ...s.fields.flatMap((f) => [f.label, f.help, f.group, ...Object.values(f.labels || {})])]));
@@ -130,8 +148,9 @@ const tests = {
         noNonsense(b, where);
         namesAndIds(b, where);
       }
-      check(`${scene}: opening pages changes nothing`, posts(b).length === 0);
-      check(`${scene}: only the panels of open pages are asked for`, b.requests.every((r) => FIXTURES[scene][r.path]));
+      const reading = "/api/estimate/refresh";   // the one thing that starts by itself, and only reads
+      check(`${scene}: opening pages changes nothing`, posts(b).every((r) => r.path === reading), JSON.stringify(posts(b)));
+      check(`${scene}: only the panels of open pages are asked for`, b.requests.every((r) => FIXTURES[scene][r.path] || r.path === reading));
       check(`${scene}: no script error`, !b.errors.length, b.errors[0]);
     }
   },
@@ -500,7 +519,7 @@ const tests = {
   },
 
   async "a panel that fails says so"() {
-    const names = { overview: "/api/overview", favorites: "/api/keep", trakt: "/api/trakt", downloads: "/api/queue" };
+    const names = { overview: "/api/overview", favorites: "/api/keep", trakt: "/api/trakt", downloads: "/api/queue", estimator: "/api/estimate/inputs" };
     for (const [page, path] of Object.entries(names)) {
       for (const [how, failure, says] of [["error", [500, { error: "Something went wrong on the server." }], "Something went wrong on the server."],
         ["lost", DOWN, "didn't answer"], ["no text", [502, null], "502"]]) {
@@ -1114,6 +1133,403 @@ const tests = {
     await b.tick(20000);
     check("a closed page asks for nothing", asked() === before, asked() - before);
     check("no script error", !b.errors.length, b.errors[0]);
+  },
+
+  async "the estimator reads the services once"() {
+    const answer = server("live"), b = await estimator(answer, { state: "running", phase: "Starting" });
+    const asked = () => posts(b, REFRESH).length, looked = () => b.requests.filter((r) => r.path === INPUTS).length;
+    check("old numbers: asks by itself, once", asked() === 1 && posts(b).length === 1, JSON.stringify(posts(b)));
+    check("the old numbers can be used meanwhile", b.$(".est-sentence") && !b.$("#est-films")._off && /Read 7 hours ago\./.test(seen(b)), seen(b));
+    inputsNow(answer, { state: "running", phase: "Reading Sonarr" });
+    const before = looked();
+    await b.tick(1900);
+    check("does not look all the time", looked() === before, looked() - before);
+    await b.tick(200);
+    check("says what it reads", looked() === before + 1 && seen(b).includes("Reading Sonarr…"), seen(b));
+    const spinner = b.$(".est-read .spinner");
+    await b.tick(4000);
+    check("goes on looking, without a new spinner", looked() === before + 3 && spinner && b.$(".est-read .spinner") === spinner, looked() - before);
+    await b.press(b.$("#est-read"));
+    check("pressing the button now starts nothing", asked() === 1, asked());
+    inputsNow(answer, { state: "error", phase: null, error: "Radarr said something odd." });
+    await b.tick(2000);
+    check("a fault is shown", b.text(b.$(".est-read .msg-err")) === "Radarr said something odd." && b.text(b.$("#est-read")) === "Try again", seen(b));
+    check("and read out", b.all('[role="status"]').some((e) => b.text(e, true) === "Radarr said something odd."));
+    const quiet = b.requests.length;
+    await b.tick(3600000);
+    check("still old, but never a second time by itself", asked() === 1 && b.requests.length === quiet, `${asked()} / ${b.requests.length - quiet}`);
+    await b.press(b.$("#est-back"));
+    check("nor when something else is pressed", asked() === 1, asked());
+    b.$("#est-read").focus();
+    await b.press(b.$("#est-read"));
+    check("Try again asks again", asked() === 2 && b.document.activeElement.id === "est-read", b.document.activeElement.id);
+    const calculated = () => b.requests.filter((r) => r.path === "/api/estimate").length, once = calculated();
+    inputsNow(answer, { state: "done", phase: "Finished", error: null, old: false }, { read_at: new Date(b.now - 4 * 60000).toISOString(), stale: [] });
+    await b.tick(2000);
+    check("then the numbers are new", /Read 4 minutes ago\./.test(seen(b)) && b.text(b.$("#est-read")) === "Read again" && !b.$(".est-read .spinner") && !/Radarr said/.test(seen(b)), seen(b));
+    check("and calculated with, once", calculated() === once + 1, calculated() - once);
+    await b.press(b.$("#est-read"));
+    check("Read again is always there", asked() === 3, asked());
+    inputsNow(answer, { state: "error", error: "Radarr and Sonarr didn't answer, so these numbers are older." });
+    await b.tick(2000);
+    check("a reading that brought nothing new", seen(b).includes("Radarr and Sonarr didn't answer, so these numbers are older.") && b.text(b.$("#est-read")) === "Try again", seen(b));
+    inputsNow(answer, { state: "error", old: true });
+    await go(b, "alerts");
+    await go(b, "estimator");
+    check("the next opening may ask once more", asked() === 4, asked());
+    noNonsense(b, "after reading");
+    check("no script error", !b.errors.length, b.errors[0]);
+
+    const other = await estimator(server("live"), { state: "running", phase: "Reading Radarr" }, {}, { state: "running" });
+    check("not while somebody else has started it", !posts(other).length, JSON.stringify(posts(other)));
+    const fresh = await open(server("demo"));
+    await go(fresh, "estimator");
+    check("not when the numbers are new enough", !posts(fresh).length && /Read 1 hour ago\./.test(seen(fresh)), seen(fresh));
+  },
+
+  async "the estimator after a lost connection"() {
+    const answer = server("demo"), b = await estimator(answer, {}), good = answer.answers["POST " + REFRESH];
+    const wrong = () => /didn't answer|restarting/.test(b.text(b.$(".est-read"), true));
+    for (const [how, next] of [["on another page", async () => { await go(b, "alerts"); await go(b, "estimator"); }],
+      ["after Save", async () => { await go(b, "cascade"); await b.type(control(b, "NEW_SHOW_FIRST_EPISODES"), "4"); await save(b); await go(b, "estimator"); }]]) {
+      answer.answers["POST " + REFRESH] = () => { throw new TypeError("Failed to fetch"); };
+      await b.press(b.$("#est-read"));
+      check(`${how}: a lost connection is said`, wrong(), b.text(b.$(".est-read"), true));
+      answer.answers["POST " + REFRESH] = good;
+      await next();
+      await b.tick(300);
+      check(`${how}: a good answer takes it away`, !wrong() && b.text(b.$("#est-read")) === "Read again", b.text(b.$(".est-read"), true));
+    }
+  },
+
+  async "the estimator with an unsaved change"() {
+    const saved = { films: 40, shows: 6, first: 0, last: false, previews: false }, answer = server("demo"), b = await estimator(answer, {}, { kept_profile: "Example Remux", picks_known: false }, { saved });
+    check("as far as the settings now", b.$("#est-films").max === "40" && b.$("#est-films").value === "40" && b.$("#est-shows").max === "30", b.$("#est-films").max);
+    check("a whole season has every episode", b.$("#est-previews").checked && b.$("#est-last").checked && /previews=0/.test(lastQuestion(b)), lastQuestion(b));
+    await b.type(b.$("#est-films"), "38");
+    await b.tick(300);
+    check("beyond 30 while the settings are", /films=38&/.test(lastQuestion(b)), lastQuestion(b));
+    inputsNow(answer, { saved: { ...saved, films: 14 } });
+    await go(b, "alerts");
+    await go(b, "estimator");
+    await b.tick(300);
+    check("lower settings bring it back to the end", b.$("#est-films").value === "30" && /films=30&/.test(lastQuestion(b)) && seen(b).includes("30 films"), `${b.$("#est-films").value} ${lastQuestion(b)}`);
+    check("what is counted with hearts", seen(b).includes("its copy in Example Remux stays for good."), seen(b));
+    check("own titles that can't be told apart", /Seerr user ID on .+ was empty when your library was read\. So your own new titles count twice/.test(seen(b)), seen(b));
+    const plain = await estimator(server("demo"), {}, { kept_profile: null }, { saved: { ...saved, previews: true } });
+    check("neither without a reason", !/counts as one with a heart|count twice/.test(seen(plain)), seen(plain));
+    await go(plain, "cascade");
+    await plain.type(control(plain, "NEW_SHOW_FIRST_EPISODES"), "7");
+    await go(plain, "estimator");
+    await plain.press(plain.$("#est-use"));
+    check("the unsaved change is taken back", !saveBarOpen(plain) && plain.$("#est-use")._off);
+    check("the focus stays on the page", plain.document.activeElement.id === "est-back", plain.document.activeElement.id);
+    noNonsense(b, "with an unsaved change");
+    check("no script error", !b.errors.length, b.errors[0]);
+  },
+
+  async "the estimator without any numbers"() {
+    const answer = server("empty", { ["POST " + REFRESH]: () => [500, { error: "The job could not start." }] }), b = await open(answer);
+    await go(b, "estimator");
+    const calculated = () => b.requests.filter((r) => r.path === "/api/estimate").length;
+    check("says why there are none", seen(b).includes("The job could not start.") && seen(b).includes("Nothing has been read yet."), seen(b));
+    check("no sliders and no question without sizes", b.all("#est-films").every((e) => e._off) && !calculated(), calculated());
+    await b.tick(60000);
+    check("asks once", posts(b).length === 1, posts(b).length);
+    answer.answers["POST " + REFRESH] = () => DOWN;
+    await b.press(b.$("#est-read"));
+    check("no answer at all", seen(b).includes("didn't answer") && posts(b).length === 2, seen(b));
+    answer.answers["POST " + REFRESH] = () => [200, { ...copy(FIXTURES.empty[INPUTS][1]), state: "running", phase: "Reading Radarr" }];
+    await b.press(b.$("#est-read"));
+    check("the first reading", seen(b).includes("Reading Radarr…") && !/Nothing has been read|didn't answer/.test(seen(b)), seen(b));
+    answer.answers[INPUTS] = copy(FIXTURES.demo[INPUTS]);
+    answer.answers["/api/estimate"] = copy(FIXTURES.demo["/api/estimate"]);
+    await b.tick(2000);
+    check("then the sliders come by themselves", !b.$("#est-films")._off && b.$(".est-sentence") && calculated() === 1, calculated());
+    check("no script error", !b.errors.length, b.errors[0]);
+  },
+
+  async "a slider asks when it rests"() {
+    const replies = [], b = await open(server("demo", { "/api/estimate": () => new Promise((done) => replies.push(done)) }));
+    const asked = () => b.requests.filter((r) => r.path === "/api/estimate"), say = (text) => [200, { ...copy(FIXTURES.demo["/api/estimate"][1]), sentence: text }];
+    const sentence = () => b.text(b.$(".est-sentence") || b.$("h1"));
+    await go(b, "estimator");
+    check("one question at the start", asked().length === 1, asked().length);
+    replies[0](say("The first answer."));
+    await b.settle();
+    for (const n of ["11", "12", "13"]) {
+      await b.type(b.$("#est-films"), n);
+      check("the word changes at once", b.text(b.$(".est-words")) === `${n} films` && b.$("#est-films").getAttribute("aria-valuetext") === `${n} films`, b.text(b.$(".est-words")));
+      await b.tick(199);
+    }
+    check("nothing is asked while it moves", asked().length === 1, asked().length);
+    await b.tick(1);
+    check("one question 200 ms after the last move", asked().length === 2 && /[?&]films=13&/.test(asked()[1].query), asked().map((r) => r.query));
+    await b.type(b.$("#est-films"), "20");
+    await b.tick(5000);
+    check("only one question on its way", asked().length === 2, asked().length);
+    replies[1](say("The answer for 13."));
+    await b.settle();
+    check("an answer for older numbers is not shown", sentence() === "The first answer.", sentence());
+    check("the newer question follows", asked().length === 3 && /[?&]films=20&/.test(asked()[2].query), asked().map((r) => r.query));
+    replies[2](say("The answer for 20."));
+    await b.settle();
+    check("its answer is", sentence() === "The answer for 20.", sentence());
+    await b.tick(60000);
+    check("and then it is quiet", asked().length === 3, asked().length);
+    await b.type(b.$("#est-shows"), "3");
+    await go(b, "alerts");
+    await b.tick(1000);
+    check("a closed page asks nothing", asked().length === 3, asked().length);
+    await go(b, "estimator");
+    check("but when it opens again", asked().length === 4 && b.$("#est-shows").value === "3" && /&shows=3&/.test(asked()[3].query), asked().map((r) => r.query));
+    check("no script error", !b.errors.length, b.errors[0]);
+  },
+
+  async "sliders stay under the finger"() {
+    const answer = server("live"), b = await estimator(answer, { state: "running", phase: "Reading Radarr" });
+    const slider = b.$("#est-films"), box = b.$("#est-previews"), picture = b.$(".chart-picture");
+    slider.focus();
+    slider.value = "17";
+    slider.dispatchEvent(new Event_("input", { bubbles: true }));   // and the finger stays on it
+    const parent = slider.parentNode;
+    let left = 0;
+    const real = parent.removeChild.bind(parent);
+    parent.removeChild = (node) => { left += 1; return real(node); };
+    for (const phase of ["Reading Sonarr", "Reading Maintainerr"]) {
+      inputsNow(answer, { state: "running", phase });
+      await b.tick(2000);
+    }
+    check("it looked in the meantime", seen(b).includes("Reading Maintainerr…"), seen(b));
+    check("the slider is the same one, where it was left", b.$("#est-films") === slider && slider.value === "17" && !left && b.document.activeElement === slider, slider.value);
+    check("so are the box and the picture", b.$("#est-previews") === box && b.$(".chart-picture") === picture);
+    inputsNow(answer, { state: "done", old: false, saved: { films: 5, shows: 6, first: 3, last: true, previews: false } });
+    await b.tick(2000);
+    check("what was moved stays", slider.value === "17" && /17 films/.test(seen(b)), slider.value);
+    check("the rest follows the settings", b.$("#est-shows").value === "6" && b.$("#est-first").value === "3" && b.$("#est-last").checked && !box.checked, b.$("#est-shows").value);
+    check("and the new settings are asked for", /films=17&shows=6&first=3&last=1&previews=0$/.test(lastQuestion(b)), lastQuestion(b));
+    await b.press(b.$("#est-back"));
+    check("Back goes to the settings", slider.value === "5" && seen(b).includes("5 films"), slider.value);
+    check("and asks", /films=5&shows=6&/.test(lastQuestion(b)), lastQuestion(b));
+    check("no script error", !b.errors.length, b.errors[0]);
+  },
+
+  async "a save reaches the sliders"() {
+    const answer = server("demo"), b = await estimator(answer, {}, {}, { saved: { films: 5, shows: 6, first: 3, last: true, previews: false } }), slider = b.$("#est-shows");
+    await b.type(slider, "9");
+    await b.tick(200);
+    await b.type(b.$("#est-first"), "2");
+    await b.tick(200);
+    await b.press(b.$("#est-use"));
+    inputsNow(answer, { saved: { films: 7, shows: 6, first: 2, last: true, previews: false } });
+    await save(b);
+    check("the same sliders", b.$("#est-shows") === slider && slider.value === "9", slider.value);
+    check("with what was saved", b.$("#est-films").value === "7" && /films=7&shows=9&first=2&/.test(lastQuestion(b)), lastQuestion(b));
+    check("nothing left to fill in", b.$("#est-use")._off && !/Filled in on/.test(seen(b)), seen(b));
+  },
+
+  async "the ends of the sliders and their words"() {
+    const answer = server("demo"), b = await estimator(answer, {}, { total_tb: 72 }, { saved: { films: 1, shows: 0, first: 12, last: false, previews: true } });
+    const words = (id) => { const said = b.text(b.$("#est-" + id).parentNode.querySelector(".est-words")); check(`${id}: read out as shown`, b.$("#est-" + id).getAttribute("aria-valuetext") === said, said); return said; };
+    const move = async (id, value) => { await b.type(b.$("#est-" + id), value); await b.tick(200); return lastQuestion(b); };
+    check("one and none", words("films") === "1 film" && words("shows") === "none", words("films") + words("shows"));
+    check("more than ten episodes are shown as they are", words("first") === "12 episodes" && /first=12&/.test(lastQuestion(b)), words("first"));
+    check("the keep time and the reserve are left to the server", !/keep|reserve|profile/.test(lastQuestion(b)), lastQuestion(b));
+    check("as Maintainerr has it", words("keep") === "as in Maintainerr, 180 days" && !/assumed/.test(seen(b)), words("keep"));
+    check("a tenth to keep free", words("reserve") === "7.2 TB, a tenth of your disks" && b.$("#est-reserve").max === "20" && b.$("#est-reserve").step === "0.5", words("reserve"));
+    check("the boxes count", !b.$("#est-last").disabled && !b.$("#est-previews").disabled);
+    let sent = await move("first", b.$("#est-first").max);
+    check("the far right is the whole season", words("first") === "whole season" && /first=0&/.test(sent), sent);
+    check("which has every episode", b.$("#est-last").disabled && b.$("#est-previews").disabled);
+    sent = await move("first", "10");
+    check("ten are ten", words("first") === "10 episodes" && /first=10&/.test(sent) && !b.$("#est-last").disabled, sent);
+    await b.press(b.$("#est-last"));
+    await b.tick(200);
+    check("the boxes are sent", /last=1&previews=1/.test(lastQuestion(b)), lastQuestion(b));
+    sent = await move("keep", "120");
+    check("a keep time", words("keep") === "120 days" && /&keep=120$/.test(sent), sent);
+    sent = await move("keep", "730");
+    check("the longest one", words("keep") === "730 days" && /&keep=730$/.test(sent), sent);
+    sent = await move("keep", b.$("#est-keep").max);
+    check("the far right is for ever", words("keep") === "for ever" && /&keep=0$/.test(sent), sent);
+    sent = await move("reserve", "0");
+    check("nothing to keep free is sent as well", words("reserve") === "none" && /&reserve=0$/.test(sent), sent);
+    sent = await move("reserve", "12.5");
+    check("half a TB", words("reserve") === "12.5 TB" && /&reserve=12\.5$/.test(sent), sent);
+    await b.choose(b.$("#est-profile"), NAMES.PROFILES[1]);
+    await b.tick(200);
+    check("the quality with its real size", b.$("#est-profile").options.map((o) => b.text(o, true)).join() === `${NAMES.PROFILES[0]}, about 14 GB a film,${NAMES.PROFILES[1]}, about 61 GB a film`
+      && lastQuestion(b).endsWith("&profile=" + encodeURIComponent(NAMES.PROFILES[1])), lastQuestion(b));
+    await b.press(b.$("#est-back"));
+    check("Back: everything as at the start", words("keep") === "as in Maintainerr, 180 days" && words("first") === "12 episodes" && b.$("#est-profile").value === NAMES.PROFILES[0]
+      && /first=12&last=0&previews=1$/.test(lastQuestion(b)), lastQuestion(b));
+
+    const big = await estimator(server("demo"), {}, { total_tb: 103, keep: { films: 180, shows: 90 }, film_gb_by_profile: { "Example HD": { gb: 7.46, count: 3 } }, film_profile: "Example HD" });
+    check("films and shows are kept for another time", seen(big).includes("as in Maintainerr: films 180 days, shows 90 days"), seen(big));
+    check("a quarter of large disks", big.$("#est-reserve").max === "26", big.$("#est-reserve").max);
+    check("one quality is no choice", big.$("#est-profile")._off);
+    const none = await estimator(server("demo"), {}, { keep_from_maintainerr: [], film_profile: null });
+    check("no rule in Maintainerr", seen(none).includes("Maintainerr is not connected or has no such rule, so 180 days and 30 days' notice are assumed.") && seen(none).includes("180 days, assumed"), seen(none));
+    check("no usual quality", none.$("#est-profile").value === "" && !/profile/.test(lastQuestion(none)), none.$("#est-profile").value);
+    const half = await estimator(server("demo"), {}, { keep_from_maintainerr: ["films"] });
+    check("a rule for films only", seen(half).includes("Maintainerr has no such rule for shows, so 180 days"), seen(half));
+    for (const one of [b, big, none, half]) { noNonsense(one, "the sliders"); namesAndIds(one, "the sliders"); check("no script error", !one.errors.length, one.errors[0]); }
+  },
+
+  async "use these numbers"() {
+    const saved = { films: 5, shows: 6, first: 0, last: false, previews: true }, b = await estimator(server("demo"), {}, {}, { saved });
+    const button = () => b.$("#est-use"), pending = () => b.run('JSON.stringify([...App.state.pending].map(([key, p]) => [key, p.value]).sort())', "test/pending.js");
+    check("not while they are the same", button()._off && !/Filled in/.test(seen(b)));
+    await b.type(b.$("#est-films"), "20");
+    await b.type(b.$("#est-keep"), "90");
+    check("nor for what is only calculated with", button()._off);
+    await b.type(b.$("#est-first"), "3");
+    await b.press(b.$("#est-last"));
+    await b.press(b.$("#est-previews"));
+    b.run("window.filled = []; { const fill = App.fill; App.fill = (values) => { filled.push(values); fill(values); }; }", "test/fill.js");
+    await b.press(button());
+    check("three settings, as text", b.run("JSON.stringify(filled)", "test/fill.js") === '[{"NEW_SHOW_FIRST_EPISODES":"3","NEW_SHOW_LAST_EPISODE":"true","NEW_SHOW_PREVIEWS":"false"}]', b.run("JSON.stringify(filled)", "test/fill.js"));
+    check("not saved yet", !posts(b).length && saveBarOpen(b) && JSON.parse(pending()).length === 3, pending());
+    check("says what is left to do", button()._off && seen(b).includes("Filled in on New shows and seasons. Press Save to keep them. The weekly numbers, the keep time and the reserve are only for this calculation."), seen(b));
+    check("the focus is on the way there", b.document.activeElement.id === "est-open", b.document.activeElement.id);
+    await b.press(b.$("#btn-discard"));
+    await b.tick(1);
+    check("Discard takes it back", !button()._off && !/Filled in/.test(seen(b)) && b.$("#est-first").value === "3", seen(b));
+    await b.press(button());
+    await b.press(b.$("#est-open"));
+    check("the page opens at the setting", b.text(b.$("h1")) === "New shows and seasons" && b.document.activeElement === control(b, "NEW_SHOW_FIRST_EPISODES") && control(b, "NEW_SHOW_FIRST_EPISODES").value === "3", b.text(b.$("h1")));
+    const [sent] = await save(b);
+    check("and Save sends just those", sent && JSON.stringify(Object.entries(sent.set).sort()) === pendingOf({ NEW_SHOW_FIRST_EPISODES: "3", NEW_SHOW_LAST_EPISODE: "true", NEW_SHOW_PREVIEWS: "false" }), JSON.stringify(sent));
+    check("no script error", !b.errors.length, b.errors[0]);
+  },
+
+  async "what the estimator can't answer"() {
+    const b = await estimator(server("live"), { state: "done", old: false });
+    check("a service that was silent", seen(b).includes("Maintainerr didn't answer the last time, so its numbers are older.") && b.text(b.$("#est-read")) === "Read again", seen(b));
+    const two = await estimator(server("demo"), {}, { stale: ["Radarr", "Maintainerr"] });
+    check("two of them", seen(two).includes("Radarr and Maintainerr didn't answer the last time, so their numbers are older."), seen(two));
+    check("nobody was asked for that", !posts(two).length);
+
+    const answer = server("demo"), c = await open(answer), shown = () => c.$(".est-sentence") || !c.$(".chart-picture").parentNode || isShown(c.$(".chart-picture"));
+    await go(c, "estimator");
+    for (const [how, failure, says, again] of [["a size that is not known", [200, { error: "There is no film of this quality yet." }], "There is no film of this quality yet.", false],
+      ["a fault", [500, { error: "It broke." }], "It broke.", true], ["no answer", DOWN, "didn't answer", true]]) {
+      answer.answers["/api/estimate"] = () => failure;
+      await c.type(c.$("#est-films"), String(Number(c.$("#est-films").value) - 1));
+      await c.tick(200);
+      const asked = c.requests.length;
+      check(`${how}: says so, without the old picture`, seen(c).includes(says) && !shown(), seen(c));
+      for (let i = 0; i < 3; i++) { c.run("App.followPanels()", "test/follow.js"); await c.tick(2000); }
+      check(`${how}: is not asked again and again`, c.requests.length === asked, c.requests.length - asked);
+      check(`${how}: ${again ? "" : "no "}Try again`, c.$("#est-ask-again")._off !== again);
+      noNonsense(c, how);
+    }
+    answer.answers["/api/estimate"] = copy(FIXTURES.demo["/api/estimate"]);
+    await c.press(c.$("#est-ask-again"));
+    check("the focus is not lost with the button", c.document.activeElement.id === "est-films", c.document.activeElement.id);
+    check("then it works again", shown() && c.$("#est-ask-again")._off && !/didn't answer/.test(seen(c)), seen(c));
+    check("no script error", !c.errors.length, c.errors[0]);
+  },
+
+  async "the settings now need a size that is not known"() {
+    const data = copy(FIXTURES.demo["/api/estimate"][1]);
+    const b = await open(server("demo", { "/api/estimate": () => [200, { ...data, saved: null }] }));
+    await go(b, "estimator");
+    const svg = b.$(".chart-picture"), marker = b.$("#est-month");
+    check("one line, with its own name", svg.querySelectorAll("path").length === 1 && /these numbers/.test(b.text(svg, true)) && !/your settings now/.test(b.text(svg, true)), b.text(svg, true));
+    marker.focus();
+    check("and no word on the other", / TB free$/.test(b.text(b.$(".chart-says"))), b.text(b.$(".chart-says")));
+    check("no script error", !b.errors.length, b.errors[0]);
+  },
+
+  async "the picture of the free space"() {
+    const fall = (from, step) => Array.from({ length: 37 }, (_, i) => Math.round((from - step * i) * 10) / 10);
+    const answer = (mine, saved, reserve = 7.2) => [200, { ...copy(FIXTURES.demo["/api/estimate"][1]), asked: { reserve }, start: "2027-12", result: { free_tb: mine }, saved: saved && { free_tb: saved } }];
+    const mine = fall(21.5, 0.8), saved = fall(21.5, 0.4), b = await open(server("demo", { "/api/estimate": () => answer(mine, saved) }));
+    await go(b, "estimator");
+    const svg = b.$(".chart-picture"), marker = b.$("#est-month"), line = () => b.text(b.$(".chart-says"));
+    const names = () => svg.querySelectorAll(".chart-name").map((g) => g.querySelectorAll("text").map((t) => b.text(t)).join(" ")).sort().join();
+    const month = (i) => new Date(2027, 11 + i, 1).toLocaleDateString("en-GB", { month: "long", year: "numeric" });
+    check("a picture with a sentence", svg.getAttribute("role") === "img" && svg.getAttribute("aria-label") === FIXTURES.demo["/api/estimate"][1].sentence, svg.getAttribute("aria-label"));
+    check("two lines and the reserve", svg.querySelectorAll("path").length === 2 && svg.querySelectorAll(".chart-limit").length === 1, svg.querySelectorAll("path").length);
+    check("each has its name", names() === "these numbers,your reserve,your settings now", names());
+    const dashes = [".chart-line.main", ".chart-line.now", ".chart-limit"].map((one) => svg.querySelector(one).getAttribute("stroke-dasharray"));
+    check("and its own pattern", dashes[0] === null && dashes[1] && dashes[2] && dashes[1] !== dashes[2], dashes.join());
+    check("a table with every month", b.all(".chart-numbers tbody tr").length === 37 && b.all(".chart-numbers th").map((e) => b.text(e, true)).join() === "Month,These numbers,Your settings now", b.all(".chart-numbers tbody tr").length);
+    check("with the numbers", b.text(b.all(".chart-numbers tbody tr")[2], true) === `${month(2)} 19.9 TB 20.7 TB`, b.text(b.all(".chart-numbers tbody tr")[2], true));
+    await b.press(b.$("#est-month-numbers"));
+    check("which opens", isShown(b.$(".chart-numbers table")));
+
+    const key = (name) => { const e = new Event_("keydown", { key: name, bubbles: true, cancelable: true }); marker.dispatchEvent(e); return e.defaultPrevented; };
+    check("no month at first", !svg.querySelector("circle") && /arrow keys/.test(line()), line());
+    marker.focus();
+    check("the first month with the focus", line() === `${month(0)}: 21.5 TB free, with your settings now 21.5 TB`, line());
+    check("the keys do not scroll the page", key("ArrowRight") && key("ArrowRight") && !key("Tab"));
+    check("arrow keys go to the next month", line() === `${month(2)}: 19.9 TB free, with your settings now 20.7 TB`, line());
+    check("the marker is there too", svg.querySelectorAll("circle").length === 2 && svg.querySelector(".chart-mark line").getAttribute("x1") === svg.querySelector("circle").getAttribute("cx"));
+    check("and it is read out", marker.getAttribute("aria-valuetext") === line() && marker.getAttribute("aria-valuenow") === "2" && marker.getAttribute("aria-valuemax") === "36", marker.getAttribute("aria-valuetext"));
+    key("ArrowLeft"); key("ArrowLeft"); key("ArrowLeft");
+    check("not before the first", marker.getAttribute("aria-valuenow") === "0", marker.getAttribute("aria-valuenow"));
+    key("End"); key("ArrowRight");
+    check("nor after the last; nothing is less than no space", line() === `${month(36)}: 0.0 TB free, with your settings now 7.1 TB`, line());
+    for (const n of [36, 24, 12, 0]) {
+      while (Number(marker.getAttribute("aria-valuenow")) > n) key("ArrowLeft");
+      const clientX = Number(svg.querySelector(".chart-mark line").getAttribute("x1")) + 3;
+      key(n > 18 ? "Home" : "End");
+      marker.dispatchEvent(new Event_("pointermove", { clientX }));
+      check(`the pointer finds month ${n}`, marker.getAttribute("aria-valuenow") === String(n), marker.getAttribute("aria-valuenow"));
+    }
+    marker.dispatchEvent(new Event_("pointerdown", { clientX: 0 }));
+    check("a touch at the left is the first month", marker.getAttribute("aria-valuenow") === "0");
+    key("ArrowRight");
+    await b.type(b.$("#est-films"), "9");
+    await b.tick(200);
+    check("the month stays with new numbers", line().startsWith(month(1)), line());
+
+    // Text needs about 6.5 px a letter. Nothing may leave the picture or lie over something else.
+    const layout = (where) => {
+      const get = (el, name) => Number(el.getAttribute(name)), wide = get(svg, "width"), high = get(svg, "height");
+      const texts = svg.querySelectorAll("text").map((t) => {
+        const long = b.text(t).length * 6.5, anchor = t.getAttribute("text-anchor"), x = get(t, "x") - (anchor === "end" ? long : anchor === "middle" ? long / 2 : 0);
+        return { text: b.text(t), x, right: x + long, top: get(t, "y") - 10, y: get(t, "y") + 3 };
+      });
+      for (const t of texts) check(`${where}: "${t.text}" is inside`, t.x >= 0 && t.right <= wide && t.top >= -1 && t.y <= high, JSON.stringify(t));
+      texts.forEach((a, i) => texts.slice(i + 1).forEach((c) => check(`${where}: "${a.text}" is not over "${c.text}"`, a.right <= c.x || c.right <= a.x || a.y <= c.top || c.y <= a.top, JSON.stringify([a, c]))));
+      const points = svg.querySelectorAll("path").map((p) => p.getAttribute("d").match(/[\d.-]+ [\d.-]+/g).map((pair) => pair.split(" ").map(Number)));
+      const end = Math.max(...points.flat().map(([x]) => x)), ground = Math.max(...svg.querySelectorAll(".chart-grid").map((g) => get(g, "y1")));
+      check(`${where}: 37 points in each line, none below the ground`, points.every((all) => all.length === 37 && all.every(([x, y]) => x >= 0 && y >= 0 && y <= ground)));
+      check(`${where}: the reserve is in the picture`, svg.querySelectorAll(".chart-limit").every((l) => get(l, "y1") >= 0 && get(l, "y1") <= ground));
+      check(`${where}: the names stand right of the lines`, svg.querySelectorAll(".chart-name text").every((t) => get(t, "x") > end));
+      check(`${where}: room for the lines`, end - points[0][0][0] >= wide * 0.45, end - points[0][0][0]);
+      const months = texts.filter((t) => /^[A-Z][a-z]{2} \d{4}$/.test(t.text)), heights = texts.filter((t) => /^[\d.]+( TB)?$/.test(t.text));
+      check(`${where}: a few months and heights`, months.length >= 2 && months.length <= 8 && heights.length >= 3 && heights.length <= 6 && heights[0].text === "0" && / TB$/.test(heights[heights.length - 1].text), texts.map((t) => t.text));
+      check(`${where}: no nonsense`, !/NaN|Infinity|undefined/.test(svg.querySelectorAll("*").flatMap((e) => [...e._attributes.values()]).join(" ")));
+    };
+    for (const [width, drawn] of [[258, 258], [320, 320], [480, 480], [760, 760], [872, 760]]) {
+      b.width = width;
+      await b.settle();
+      check(`${width}: drawn as wide as the panel`, svg.getAttribute("width") === String(drawn) && svg.getAttribute("viewBox").startsWith(`0 0 ${drawn} `), svg.getAttribute("width"));
+      layout(String(width));
+      for (const [name, one, other, reserve] of [["both end at nothing", fall(5, 1), fall(5, 0.9), 0.5], ["the ends lie close", fall(21.5, 0.2), fall(21.5, 0.19), 14.4], ["below the reserve from the start", fall(3, 0.05), fall(3, 0.04), 25],
+        ["very large disks", fall(1200, 3), fall(1200, 1), 120], ["no space at all", fall(0, 0), fall(0, 1), 0], ["little space", fall(0.6, 0.01), fall(0.6, 0.005), 0.1], ["more every month", fall(4, -0.5), fall(4, -0.45), 7]]) {
+        b.answer.answers["/api/estimate"] = answer(one, other, reserve);
+        await b.type(b.$("#est-films"), b.$("#est-films").value === "9" ? "8" : "9");
+        await b.tick(200);
+        layout(`${width}, ${name}`);
+      }
+    }
+    b.answer.answers["/api/estimate"] = answer(saved, saved, 0);
+    await b.press(b.$("#est-back"));
+    check("the same numbers are one line, without a reserve", svg.querySelectorAll("path").length === 1 && names() === "your settings now" && !svg.querySelector(".chart-limit"), names());
+    check("said once", line() === `${month(1)}: 21.1 TB free with your settings now`, line());
+    check("and one column", b.all(".chart-numbers th").length === 2 && b.all(".chart-numbers tbody tr").length === 37);
+    check("no script error", !b.errors.length, b.errors[0]);
+
+    const old = await open(server("demo"), [["test/old.js", "delete window.ResizeObserver;"], ...SCRIPTS]);
+    await go(old, "estimator");
+    old.width = 300;
+    old.own.dispatchEvent(new Event_("resize"));
+    check("an older browser draws it again too", old.$(".chart-picture").getAttribute("width") === "300" && !old.errors.length, old.errors[0]);
   },
 
   async "asking without end"() {

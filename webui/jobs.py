@@ -5,9 +5,9 @@ or a mistake in it can't harm the playback loop. The child prints one JSON
 object per line: {"phase": "...", "done": 3, "total": 552} while it works,
 {"result": ...} or {"error": "..."} at the end. Other lines are ignored; what it
 writes to stderr goes to the container's log. A child that gets `stdin` must
-read all of it before it prints, or both sides can wait for each other. A child
-must not leave a process behind that holds its stdout: only the child itself is
-stopped, and the job counts as running until that stdout is closed.
+read all of it before it prints, or both sides can wait for each other. Each child
+leads a process group of its own, so what it started itself is stopped with it
+(on Cancel and at the time limit; a restart of the container's programs only ends the job itself).
 
 The state lives in memory and ends with a restart: a job whose result is worth
 keeping writes it to its own table.
@@ -15,6 +15,7 @@ keeping writes it to its own table.
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -49,7 +50,7 @@ def start(name, label, args, timeout=900, stdin=None, heavy=True):
             return False, f"{busy['label']} is still running. Try again when it has finished."
         job = _jobs[name] = _new(label, heavy)
     try:
-        proc = subprocess.Popen(_command(args), cwd=APP_DIR, stdout=subprocess.PIPE,
+        proc = subprocess.Popen(_command(args), cwd=APP_DIR, stdout=subprocess.PIPE, start_new_session=True,
                                 stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL)
     except OSError as e:
         _finish(name, job, None, f"Could not start: {e.strerror or type(e).__name__}")
@@ -64,19 +65,26 @@ def start(name, label, args, timeout=900, stdin=None, heavy=True):
         _procs[name] = proc
         cancelled = job["cancelled"]
     if cancelled:  # pressed before there was a process to stop
-        proc.terminate()
+        _signal(proc, signal.SIGTERM)
     threading.Thread(target=_watch, args=(name, job, proc, timeout, stdin), daemon=True, name=f"job-{name}").start()
     return True, f"{label} started."
 
 
-def _stop(proc):
+def _signal(proc, number):
+    """To the child and everything it started. The group outlives a child that has ended."""
     try:
-        proc.terminate()
-        proc.wait(KILL_AFTER)
-    except subprocess.TimeoutExpired:
-        proc.kill()
+        os.killpg(proc.pid, number)
     except OSError:
         pass
+
+
+def _stop(proc):
+    _signal(proc, signal.SIGTERM)
+    try:
+        proc.wait(KILL_AFTER)
+    except subprocess.TimeoutExpired:
+        pass
+    _signal(proc, signal.SIGKILL)
 
 
 def _watch(name, job, proc, timeout, stdin):

@@ -7,6 +7,7 @@ Everything goes over a real connection to the real server (tests/webui_fixtures.
 
 import ast
 import contextlib
+import itertools
 import json
 import logging
 import os
@@ -269,7 +270,7 @@ class WhatIsLoaded(unittest.TestCase):
                 self.assertTrue(path.startswith("/api/"), path)
         # A call to Trakt, Jellyfin or Radarr is a POST, so that no other website can start it. The names are
         # the exception; what they answer is kept for a minute.
-        self.assertEqual({"/api/overview", "/api/trakt", "/api/keep", "/api/shows/examples", "/api/queue",
+        self.assertEqual({"/api/overview", "/api/trakt", "/api/keep", "/api/shows/examples", "/api/queue", "/api/estimate", "/api/estimate/inputs",
                           "/api/lookup/people", "/api/lookup/profiles"},
                          {path for module in panels.MODULES for path in module.GET})
 
@@ -756,6 +757,111 @@ class TwoAtOnce(PageCase):
             go.set()
             first.join(5)
             self.assertEqual(answers, [(200, {"ok": True, "output": "fine"})])
+
+
+# ------------------------------------------------------- the storage estimator
+class EstimatorPanel(PageCase):
+    def test_what_the_sliders_start_with(self):
+        found = self.get(self.enter(scene("demo")), "/api/estimate/inputs")
+        self.assertEqual((found["state"], found["old"], found["error"]), ("idle", False, None))
+        self.assertEqual(found["saved"], {"films": 35, "shows": 35, "first": 0, "last": False, "previews": True})
+        self.assertEqual((found["inputs"]["keep"], found["inputs"]["film_profile"]),
+                         ({"films": 180, "shows": 180}, demo_data.PROFILES[0]))
+        self.assertTrue(self.get(self.enter(scene("live")), "/api/estimate/inputs")["old"])  # read 7 hours ago
+
+    def test_the_container_got_its_number_in_seerr_since(self):
+        """What was read without it knows none of the container's own titles."""
+        page = self.enter(scene("demo"))
+        for number, old in (("", True), ("0", True), ("16", True), ("3", False)):
+            page.save(SEERR_USER_ID=number)
+            self.assertEqual(self.get(page, "/api/estimate/inputs")["old"], old, number)
+
+    def test_nothing_was_read_yet(self):
+        page = self.enter(scene("empty"))
+        found = self.get(page, "/api/estimate/inputs")
+        self.assertEqual((found["old"], found["inputs"]), (True, None))
+        self.assertIn("no sizes yet", self.get(page, "/api/estimate?films=5")["error"])
+
+    def test_no_single_title_leaves_the_server(self):
+        text = json.dumps(self.get(self.enter(scene("demo")), "/api/estimate/inputs"))
+        for word in ("film_picks", "show_picks", "scheduled"):
+            self.assertNotIn(word, text)
+
+    def test_the_calculation(self):
+        page = self.enter(scene("demo"))
+        few = self.get(page, "/api/estimate?films=2&shows=2&first=2&last=0&previews=1&keep=180&reserve=7")
+        many = self.get(page, "/api/estimate?films=20&shows=20&first=2&last=0&previews=1&keep=180&reserve=7")
+        self.assertEqual(few["asked"], {"films": 2, "shows": 2, "first": 2, "last": False, "previews": True, "keep": 180,
+                                        "reserve": 7.0, "profile": demo_data.PROFILES[0]})
+        self.assertLess(few["result"]["picks_tb_month"], many["result"]["picks_tb_month"])
+        self.assertEqual(few["saved"], many["saved"])
+        self.assertEqual(len(few["result"]["free_tb"]), 37)
+        self.assertIn("2 films and 2 shows a week add", few["sentence"])
+
+    def test_what_is_left_out_is_the_setting(self):
+        page = self.enter(scene("demo"))
+        data = self.get(page, "/api/estimate")
+        self.assertEqual({key: data["asked"][key] for key in ("films", "shows", "first", "last", "previews")},
+                         self.get(page, "/api/estimate/inputs")["saved"])
+        self.assertEqual((data["asked"]["keep"], data["asked"]["reserve"]), (180, 7.2))
+        self.assertEqual(data["result"]["free_tb"], data["saved"]["free_tb"])
+
+    def test_numbers_out_of_range_and_nonsense(self):
+        page = self.enter(scene("demo"))
+        asked = self.get(page, "/api/estimate?films=9999&shows=-4&first=2.4&keep=1e9&reserve=-1&profile=Unknown")["asked"]
+        self.assertEqual((asked["films"], asked["shows"], asked["first"], asked["keep"], asked["reserve"], asked["profile"]),
+                         (35, 0, 2, 730, 0, demo_data.PROFILES[0]))  # as many as the settings now
+        with patch.dict(os.environ, {"TRAKT_MAX_REQUESTS_PER_CYCLE": "2"}):
+            self.assertEqual(self.get(page, "/api/estimate?films=9999")["asked"]["films"], 30)
+        for query in ("films=many", "keep=nan", "reserve=x"):
+            self.assertEqual(page.ask(f"/api/estimate?{query}")[0], 400, query)
+
+    def test_the_weekly_numbers_from_the_nightly_limits(self):
+        from webui.panels import estimator as panel
+        for total, shows, films, want in ((2, 0, 0, (7, 7)), (4, 1, 0, (28, 7)), (4, 0, 1, (7, 28)), (3, 9, 1, (7, 63)),
+                                          (0, 0, 0, (0, 0)), (1, 0, 0, (0, 0)), (5, 0, 0, (14, 14)), (0, 2, 2, (14, 14))):
+            env = {"TRAKT_MAX_REQUESTS_PER_CYCLE": str(total), "TRAKT_MAX_SHOW_REQUESTS": str(shows),
+                   "TRAKT_MAX_MOVIE_REQUESTS": str(films), "TRAKT_DISCOVERY_ENABLED": "true"}
+            with self.subTest(env), patch.dict(os.environ, env):
+                now = panel.saved()
+                self.assertEqual((now["films"], now["shows"]), want)
+                with patch.dict(os.environ, {"TRAKT_DISCOVER_MOVIES": "false"}):
+                    self.assertEqual(panel.saved()["films"], 0)
+                with patch.dict(os.environ, {"TRAKT_DISCOVERY_ENABLED": "false"}):
+                    self.assertEqual((panel.saved()["films"], panel.saved()["shows"]), (0, 0))
+
+    def test_the_weekly_numbers_are_those_of_the_discovery(self):
+        import trakt_discovery as td
+        from webui.panels import estimator as panel
+        names = "TRAKT_MAX_REQUESTS_PER_CYCLE", "TRAKT_MAX_SHOW_REQUESTS", "TRAKT_MAX_MOVIE_REQUESTS"
+        for numbers in itertools.product((0, 1, 2, 5, 10), (0, 1, 4), (0, 1, 12)):
+            for films, shows in itertools.product((True, False), repeat=2):
+                env = {**dict(zip(names, map(str, numbers))), "TRAKT_DISCOVERY_ENABLED": "true",
+                       "TRAKT_DISCOVER_MOVIES": str(films).lower(), "TRAKT_DISCOVER_SHOWS": str(shows).lower()}
+                with patch.dict(os.environ, env), patch.multiple(td, **dict(zip(names, numbers))):
+                    real = td._per_type_limits([kind for kind, on in (("movie", films), ("show", shows)) if on])
+                    now = panel.saved()
+                self.assertEqual((now["films"], now["shows"]), (7 * real["movie"], 7 * real["show"]), env)
+
+    def test_reading_again_starts_one_job(self):
+        from webui import jobs
+        page = self.enter(scene("demo"))
+        started = []
+
+        def start(name, label, args, **kwargs):
+            started.append((name, args, kwargs["heavy"]))
+            return len(started) == 1, "busy"
+        with patch.object(jobs, "start", start), patch.object(jobs, "status", lambda name: {"state": "running"}):
+            for _ in range(2):  # the second press finds it running
+                self.assertEqual(page.ask("/api/estimate/refresh", {})[0], 200)
+        self.assertEqual(started, [("estimator", ["estimator.py", "inputs"], False)] * 2)
+        with patch.object(jobs, "start", lambda *a, **k: (False, "Could not start: no memory")):
+            self.assertEqual(page.ask("/api/estimate/refresh", {}), (500, {"error": "Could not start: no memory"}))
+
+    def test_the_example_of_a_new_show_has_a_size(self):
+        text = self.get(self.enter(scene("demo")), "/api/shows/examples")["text"]
+        self.assertIn("4 of 24 episodes, about 21 GB.", text["2-0-1"])  # 4 x (5.5 + 4 + 6) / 3
+        self.assertIn("4 of 24 episodes.", self.get(self.enter(scene("empty")), "/api/shows/examples")["text"]["2-0-1"])
 
 
 if __name__ == "__main__":

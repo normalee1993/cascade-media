@@ -153,6 +153,7 @@ def build(folder, live=False, now=None):
                                              (1091, BEN, _ago(now, minutes=50)))))
         _insert(conn, "keep_titles", *_decisions(now, live))
         _insert(conn, "queue_guard", *_downloads(now, live))
+        _state(conn, now, {"estimator:inputs": _space(now, live)})
         if live:
             _state(conn, now, {
                 "queue-guard:stopped": {"at": _ago(now, minutes=40), "count": 5},
@@ -216,6 +217,22 @@ def _downloads(now, live):
                    _download(41, SINCE_STOPPED, "repeat", _ago(now, minutes=30), dry=1),
                    # A dry run of last week is no news any more.
                    _download(42, WOULD_REMOVE, "repeat", _ago(now, days=7), dry=1)]
+
+
+def _space(now, live):
+    """What the storage estimator has read. In the live database Maintainerr did not answer the last time."""
+    today = now.date()
+    films = [[1000 + n, (today - timedelta(days=4 * n)).isoformat(), 0.014, "kept" if n % 9 == 0 else ""] for n in range(60)]
+    shows = [[5000 + n, (today - timedelta(days=5 * n)).isoformat(), 0.045, "running" if n % 3 == 0 else ""]
+             for n in range(40)]
+    return {"read_at": _ago(now, hours=7 if live else 1), "stale": ["Maintainerr"] if live else [], "free_tb": 21.5, "total_tb": 72.0,
+            "film_gb_by_profile": {PROFILES[0]: {"gb": 14.2, "count": 60}, PROFILES[1]: {"gb": 61.0, "count": 12}},
+            "film_gb_by_quality": {"Remux-2160p": {"gb": 61.0, "count": 12}, "WEBDL-2160p": {"gb": 14.2, "count": 60}},
+            "picks_known": True, "picks_user": "3", "film_profile": PROFILES[0], "kept_profile": PROFILES[1], "film_picks": films, "show_picks": shows,
+            "shows": [[5.5, 8, 2], [4.0, 10, 0], [6.0, 6, 4]], "ended_share": 0.6, "other_films_tb_month": 0.9,
+            "other_shows_tb_month": 0.7, "keep": {} if live else {"films": 180, "shows": 180},
+            "notice": {} if live else {"films": 30, "shows": 30}, "running_shows_leave": None if live else True,
+            "scheduled": None if live else {"films": [[1050, (today + timedelta(days=9)).isoformat(), 0.014]], "shows": []}}
 
 
 def serve(folder, live=False):

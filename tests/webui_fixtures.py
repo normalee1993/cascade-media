@@ -57,10 +57,10 @@ SCENES = {
     "empty": Scene(None, {}),
     "demo": Scene("dry", {**_PROFILES, "DRY_RUN": "true", "TRAKT_DISCOVERY_ENABLED": "true", "FAVORITES_ENABLED": "true",
                           "FAVORITES_DRY_RUN": "false", "KEEP_MODE": "dry-run", "QUEUE_GUARD": "dry-run",
-                          "TRAKT_CLIENT_ID": "demo-client"}),
+                          "TRAKT_CLIENT_ID": "demo-client", "SEERR_USER_ID": "3"}),
     "live": Scene("live", {**_PROFILES, "TRAKT_DISCOVERY_ENABLED": "true", "FAVORITES_ENABLED": "true",
                            "FAVORITES_DRY_RUN": "false", "KEEP_MODE": "on", "KEEP_MANAGE_PROFILES": "true", "QUEUE_GUARD": "on",
-                           "TRAKT_CLIENT_ID": "demo-client"}),
+                           "TRAKT_CLIENT_ID": "demo-client", "SEERR_USER_ID": "3"}),
     # Stars were on, then switched off: some titles still carry the tag.
     "off": Scene("live", {**_PROFILES, "KEEP_MODE": "off"}),
 }

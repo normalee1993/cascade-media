@@ -21,7 +21,8 @@ NAMES = {"movie": "films", "show": "shows"}
 # Maintainerr's own numbers for what a rule looks at: (service, property).
 DATE_ADDED = {(1, 0), (2, 0), (6, 0), (6, 16)}  # Radarr, Sonarr, Jellyfin, Jellyfin's newest episode
 TAGS = {(1, 2), (2, 2)}                         # the tags in Radarr and Sonarr
-BEFORE = 5                                      # the action "before"
+ENDED = {(2, 7)}                                # "show ended" in Sonarr
+NOT_EQUAL, BEFORE = 3, 5                        # the actions "not equals" and "before"
 DAYS, TEXT, TEXT_LIST = 0, 2, 4                 # the kind of a rule's value; days are stored as seconds
 WARN_EVERY = 3600
 
@@ -65,8 +66,9 @@ def _leave_tag():
 
 
 def _rule_facts(rules):
-    """(longest "added before N days" or None, every tag that is named)."""
-    keep_days, tags = [], set()
+    """(longest "added before N days" or None, every tag that is named, every answer to
+    "has the show ended" that lets it leave)."""
+    keep_days, tags, ended = [], set(), set()
     for rule in rules:
         try:
             rule = json.loads(rule["ruleJson"])
@@ -74,21 +76,24 @@ def _rule_facts(rules):
             kind, text = value.get("ruleTypeId"), value.get("value")
             if looks_at in DATE_ADDED and rule["action"] == BEFORE and kind == DAYS:
                 keep_days.append(int(text) // 86400)
+            elif looks_at in ENDED:
+                ended.add((str(text).strip().lower() in ("1", "true")) != (rule["action"] == NOT_EQUAL))
             elif looks_at in TAGS and kind in (TEXT, TEXT_LIST):
                 if kind == TEXT_LIST or str(text).startswith("["):
                     text = json.loads(text) if isinstance(text, str) else text
                 tags.update(str(tag).strip().lower() for tag in (text if isinstance(text, list) else [text]))
         except (AttributeError, KeyError, TypeError, ValueError):
             continue  # a rule of a kind we don't know says nothing about days or tags
-    return max(keep_days, default=None), tags
+    return max(keep_days, default=None), tags, ended
 
 
 def rules():
     """The active rule group per type, or None if it could not be read:
-    {"movie": {"group_id", "collection_id", "keep_days", "notice_days", "tags": set()}, "show": {...}}.
+    {"movie": {"group_id", "collection_id", "keep_days", "notice_days", "tags": set(),
+    "ended": set()}, "show": {...}}.
 
     keep_days: the longest "added before N days" rule. tags: every tag a rule
-    names. A type without a group is missing. Of several groups for one type
+    names. ended: {True} if only shows that have ended may leave. A type without a group is missing. Of several groups for one type
     the one that knows our tag counts, else the oldest."""
     if not configured():
         return None
@@ -101,9 +106,9 @@ def rules():
         if kind not in NAMES or group.get("isActive") is False or not isinstance(group.get("id"), int):
             continue
         collection = group["collection"] if isinstance(group.get("collection"), dict) else {}
-        keep_days, tags = _rule_facts(group.get("rules") or [])
+        keep_days, tags, ended = _rule_facts(group.get("rules") or [])
         found = {"group_id": group["id"], "collection_id": collection.get("id"), "keep_days": keep_days,
-                 "notice_days": collection.get("deleteAfterDays"), "tags": tags}
+                 "notice_days": collection.get("deleteAfterDays"), "tags": tags, "ended": ended}
 
         def rank(entry):
             return (_leave_tag() not in entry["tags"], entry["group_id"])

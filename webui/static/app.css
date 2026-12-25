@@ -279,6 +279,46 @@ table.stack { width: 100%; margin-top: 12px; border-collapse: collapse; }
   overflow-wrap: anywhere; -webkit-user-select: all; user-select: all;
 }
 
+/* ── Storage estimator ───────────────────────────────────── */
+.est-read { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin-top: 10px; }
+.est-news { flex: 1 1 200px; min-width: 0; }
+.panel .est-news > * { margin-top: 0; }
+.btn[aria-disabled="true"] { opacity: 0.55; cursor: default; }
+.est-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr)); gap: 18px 32px; margin-top: 18px; }
+.est-control { min-width: 0; }
+.est-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; }
+.est-head label { font-weight: 600; }
+.est-words { color: var(--accent); font-variant-numeric: tabular-nums; }
+input[type="range"] { display: block; width: 100%; min-width: 0; margin: 6px 0 0; accent-color: var(--accent); cursor: pointer; }
+.est-box { display: flex; align-items: center; gap: 9px; width: fit-content; margin-top: 7px; font-size: 14px; cursor: pointer; }
+.est-box input { flex: none; width: 17px; height: 17px; margin: 0; accent-color: var(--accent); }
+.est-box:has(input:disabled) { color: var(--muted); cursor: default; }
+@media (pointer: coarse) { .est-box { min-height: 44px; margin-top: 0; } }
+.est-profile { margin-top: 8px; }
+.est-profile label { display: block; margin-bottom: 4px; color: var(--muted); font-size: 13.5px; }
+.panel .est-sentence { margin-top: 20px; font-size: 19px; line-height: 1.4; font-weight: 600; }
+.est-note { font-size: 13px; }
+
+/* Line chart, js/charts.js. The marker lies over the picture and takes the pointer and the keys */
+.chart { min-width: 0; margin-top: 8px; }
+.chart-frame { position: relative; width: fit-content; max-width: 100%; }
+.chart-picture { display: block; max-width: 100%; }
+.chart-marker { position: absolute; inset: 0; border-radius: var(--radius); cursor: crosshair; touch-action: pan-y; }   /* up and down still scrolls */
+.chart-text { fill: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.chart-name .chart-text { fill: var(--text); }
+.chart-grid { stroke: var(--line); stroke-width: 1; }
+.chart-limit, .chart-name.limit line { stroke: var(--muted); stroke-width: 1.5; }
+.chart-line { fill: none; stroke-width: 2; stroke-linejoin: round; }
+.chart-line.main, .chart-name.main line { stroke: var(--purple); }
+.chart-line.now, .chart-name.now line { stroke: var(--orange); }
+.chart-mark line { stroke: var(--text); stroke-width: 1; }
+.chart-mark circle { stroke: var(--panel); stroke-width: 2; }
+.chart-mark .main { fill: var(--purple); }
+.chart-mark .now { fill: var(--orange); }
+.panel .chart-says { margin-top: 6px; font-variant-numeric: tabular-nums; }
+.chart-numbers { margin-top: 10px; }
+.chart-numbers > summary { width: fit-content; cursor: pointer; }
+
 /* ── Footer ──────────────────────────────────────────────── */
 .foot { grid-column: 2; min-width: 0; max-width: 980px; padding: 16px 36px calc(110px + var(--safe-b)); color: var(--muted); font-size: 12.5px; }
 .foot p { margin: 4px 0 0; }

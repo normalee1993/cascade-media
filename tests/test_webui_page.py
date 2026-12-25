@@ -50,6 +50,7 @@ PAGES = {
                            "NEW_SHOW_REST_PRIORITY WATCH_THRESHOLD INPROGRESS_BOOST_WINDOW_DAYS",
                            "NEW_SERIES_LOOKBACK_HOURS"),
     ("stays", "downloads"): ("QUEUE_GUARD AUTO_IMPORT_BLOCKED", ""),
+    ("stays", "estimator"): ("", ""),
     ("stays", "favorites"): (
         "FAVORITES_ENABLED FAVORITES_DRY_RUN FAVORITES_JELLYFIN_USER_IDS FAVORITES_TAG_SERIES KEEP_MODE "
         "KEEP_STAR_THRESHOLD FAVORITES_FROM_PROFILE FAVORITES_TO_PROFILE KEEP_MANAGE_PROFILES FAVORITES_SAB_PRIORITY",
@@ -280,7 +281,7 @@ class Files(unittest.TestCase):
         named = [name for s in schema.SECTIONS for name in [*s.get("panels", []), *s.get("panels_after", [])]]
         self.assertEqual(len(named), len(set(named)))
         self.assertEqual({s["id"]: s["panels"] for s in schema.SECTIONS if s.get("panels")},
-                         {"overview": ["status"], "favorites": ["keep"], "trakt": ["trakt"],
+                         {"overview": ["status"], "favorites": ["keep"], "estimator": ["estimator"], "trakt": ["trakt"],
                           "cascade": ["shows"], "downloads": ["queue"]})
         drawn = [name for code in self.code().values() for name in re.findall(r"""App\.panel\(\s*["']([^"']+)""", code)]
         self.assertEqual(sorted(drawn), sorted(named))

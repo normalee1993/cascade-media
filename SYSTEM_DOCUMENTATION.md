@@ -149,6 +149,7 @@ SCHEDULER (scheduler.py) orchestrates everything:
 | `season_starts.py` | New shows start small, and the fetch of every unlocked season (v1.16.0) |
 | `force_queue.py` | The order of those downloads in SABnzbd (v1.16.0) |
 | `queue_guard.py` | Takes repeated and refused downloads out of the queues of Radarr and Sonarr (v1.17.0) |
+| `estimator.py` | What the weekly numbers mean for the disks (v1.18.0). Informs only |
 | `trakt_discovery.py` | Content discovery - Trakt + TMDB + Seerr with 13-stage filter + AI (Gemini) source, `validate`, `test-alert` |
 | `taste_profile.py` | Statistical taste profile for AI discovery (v1.10.0) - Trakt/TMDB/Jellyfin stats rendered into the prompt |
 | `favorites.py` | Favorites job (v1.12.0) - Jellyfin hearts -> Radarr profile upgrade + tag, Sonarr tag, SABnzbd priority |
@@ -168,7 +169,7 @@ SCHEDULER (scheduler.py) orchestrates everything:
 | `webui/schema.py` | Catalogue of every setting, by page: type, default, limits, help, restart flag. **Must change with `.env.example`** |
 | `webui/server.py` | Password-protected GUI HTTP server (thread of the scheduler): login, cross-site check, route tables, configuration, restart |
 | `webui/features.py` | Which part is live, in dry run or off, and what waits for a restart (v1.15.0) |
-| `webui/panels/` | Routes of the page's panels: `status.py`, `trakt.py`, `keep.py`, `shows.py` (v1.16.0), `queue.py` (v1.17.0), and `lookup.py` for names (v1.15.0) |
+| `webui/panels/` | Routes of the page's panels: `status.py`, `trakt.py`, `keep.py`, `shows.py` (v1.16.0), `queue.py` (v1.17.0), `estimator.py` (v1.18.0), and `lookup.py` for names (v1.15.0) |
 | `webui/runs.py` | The last poll, in memory (v1.15.0) |
 | `webui/db.py` | Read-only database queries for the panels (v1.15.0) |
 | `webui/jobs.py` | Longer work in child processes, with progress (v1.15.0) |
@@ -252,6 +253,7 @@ There is deliberately no lock around webhooks: the claim in the database already
 | `media_automation.py` | `webhook <id>` | Sonarr SeriesAdd event | `SCRIPT_TIMEOUT_MINUTES` |
 | `trakt_discovery.py` | `discover` | Daily at `TRAKT_DISCOVERY_TIME` | `TRAKT_SCRIPT_TIMEOUT` |
 | `trakt_discovery.py` | `validate` | **Test connections** in the GUI | 180 s |
+| `estimator.py` | `inputs` | The page Storage estimator, when it is opened | 180 s |
 
 Child processes get `oom_score_adj` 500: if memory runs out, the kernel stops a child before the scheduler. SIGTERM is passed on to them, and to jobs of the settings page. The playback check runs inside the scheduler since v1.6.0; `media_automation.py playback` still exists for a check by hand.
 
@@ -468,6 +470,33 @@ Each download is judged as a whole. It is left alone for good if Radarr or Sonar
 | `python queue_guard.py status` | What was removed, what waits for its hour, whether it has stopped |
 | `python queue_guard.py resume` | Let it go on after it has stopped |
 | `python queue_guard.py replay` | How many past downloads were repeats, from the whole history. Only reads. Hearts and stars are ignored, so the number is an upper limit |
+
+---
+
+## estimator.py - How long the disks last
+
+### Purpose
+Added in v1.18.0. Works out, month by month, how much space stays free with a number of new films and shows a week. **It only informs:** no other module reads its results to decide anything. No settings of its own.
+
+### The formula
+`estimate()`, `longest_keep()`, `show_sizes()` and `answer()` are pure functions. TB are decimal.
+
+- A new film has the average size of all films on its quality profile, a new show the average of the newest shows for the chosen first episodes, last episode and previews.
+- Unopened titles leave after keep days + notice. `OPENED_SHARE` (one of ten) is opened: a show then fetches the rest of its season, and the title stays `OPENED_EXTRA_DAYS` (60) longer. Both are assumptions; titles that are watched again and again stay longer.
+- With `FAVORITES_ENABLED` and a `FAVORITES_TO_PROFILE`, an opened film counts as one with a heart: a copy of that profile's average size takes its place and stays for ever. It is part of what the films a week add.
+- Opened shows that are still running always count as staying, also when the rule lets running shows go, because such rules often spare what somebody has opened.
+- If Maintainerr's rule spares running shows, only ended ones leave. Films and shows have their own notice; a group that never deletes counts as for ever.
+- What is on the disks now leaves on the day Maintainerr has planned, or when its own keep time is over.
+- Everything else counts with its average of the last 90 days: imports minus the files they replaced. The container's own new titles are left out there; they are found by the request tag of `SEERR_USER_ID` (`picks_known`).
+
+### Reading
+`collect_inputs()` sends only GET requests to Radarr, Sonarr and Maintainerr (30 s each). What a service does not deliver keeps its last known value, and its name is in `stale`. The result is `estimator:inputs` in `app_state`, good for 6 hours. If neither Radarr nor Sonarr answers, it stays as it was.
+
+### CLI Commands
+| Command | Description |
+|---|---|
+| `python estimator.py show --films 10 --shows 10 --first 2 --keep 180 --reserve 5` | Says in words what these numbers mean; also `--last`, `--no-previews`, `--profile`. 0 = whole season, for ever, no reserve |
+| `python estimator.py inputs` | Reads the services again and prints JSON lines. The page uses it |
 
 ---
 
@@ -732,6 +761,9 @@ The page never hides a changed or wrong field, whatever `show_if` or Advanced sa
 | `GET /api/shows/examples` | New shows and seasons: the sentence for each choice of first episodes, last episode and previews, for a show with 3 seasons of 8 episodes |
 | `GET /api/queue` | Downloads: the mode, `stopped`, the last removals, what waits for its hour, in a dry run what it would remove, and the space saved |
 | `POST /api/queue/resume` | Lets the queue guard go on after it has stopped. 409 while the database is busy |
+| `GET /api/estimate/inputs` | Storage estimator: what was read last (averages, no single titles), the state of the reading, and the numbers of the settings |
+| `POST /api/estimate/refresh` | Reads Radarr, Sonarr and Maintainerr again, as a job |
+| `GET /api/estimate?films=&shows=&first=&last=&previews=&keep=&reserve=&profile=` | Calculates. What is left out counts as in the settings; numbers out of range are cut to it. `{"error"}` while there are no sizes |
 | `GET /api/lookup/people`, `/api/lookup/profiles` | `{"items": [{"value", "label"}]}`: Jellyfin accounts, Radarr's quality profiles. Good answers are kept for 60 s; 502 if the service doesn't answer or is not set up |
 
 Errors are `{"error": "…"}`. A body over 256 KB gets 413. Any crash inside a route is a 500 with a neutral text; the log gets the path, the kind of error, file and line, never the query, the body or the error's own text.
@@ -751,12 +783,15 @@ A panel is the part of a page that is no setting. It has two halves with the sam
 | `status` | At a glance | Last poll from memory (`runs.py`, empty after a restart), last discovery run from `job_runs` (dry runs are not recorded there), problems from the open alerts in `app_state` |
 | `trakt` | Trakt account | `webui/trakt_auth.py` |
 | `keep` | Keeping titles | `keep_titles`, `keep_signals`, and in `app_state` the preview of the dry run and what the brakes hold |
+| `shows` | New shows and seasons | `season_starts.describe()` for an invented show; the size of an episode from the last reading of the estimator |
+| `queue` | Downloads | `queue_guard`, and in `app_state` whether the brake stopped it |
+| `estimator` | Storage estimator | `estimator:inputs` in `app_state`; everything is calculated at each request |
 
 ### Jobs (`jobs.py`)
-For longer work that a page starts: `start(name, label, args, timeout, stdin, heavy)`, `status`, `cancel`, `running`. The work runs in a child process (`oom_score_adj` 500), one job per name and one heavy job in all at a time, with a time limit. The child prints one JSON object per line: `{"phase", "done", "total"}` while it works, `{"result"}` or `{"error"}` at the end. The state is in memory and ends with a restart; a stop of the container also stops the jobs. A child must not leave a process behind that holds its stdout: only the child itself is stopped, and the job counts as running until that stdout is closed. No page starts a job yet; the storage estimator will be the first.
+For longer work that a page starts: `start(name, label, args, timeout, stdin, heavy)`, `status`, `cancel`, `running`. The work runs in a child process (`oom_score_adj` 500), one job per name and one heavy job in all at a time, with a time limit. The child prints one JSON object per line: `{"phase", "done", "total"}` while it works, `{"result"}` or `{"error"}` at the end. The state is in memory and ends with a restart; a stop of the container also stops the jobs. Each child leads a process group of its own (v1.18.0), so Cancel and the time limit also end what it has started; a restart only ends the job itself. The storage estimator uses it.
 
 ### The page script
-No build step and no framework. `index.html` loads `js/core.js` (elements, server calls, panels, the line for a fault in the page), `js/fields.js` (controls), `js/page.js` (menu, notices, saving, dialog, restart), `js/panels/*.js` and `js/main.js`, in the order of `JS_FILES`. Up to 820 px wide the menu is one selection list. The footer carries the notices that Trakt and TMDB ask for, word for word, and the version. How to test and preview the page is in [_shared-conventions.md](docs/roadmap/_shared-conventions.md).
+No build step and no framework. `index.html` loads `js/core.js` (elements, server calls, panels, the line for a fault in the page), `js/fields.js` (controls), `js/page.js` (menu, notices, saving, dialog, restart), `js/charts.js` (the line chart, v1.18.0), `js/panels/*.js` and `js/main.js`, in the order of `JS_FILES`. Up to 820 px wide the menu is one selection list. The footer carries the notices that Trakt and TMDB ask for, word for word, and the version. How to test and preview the page is in [_shared-conventions.md](docs/roadmap/_shared-conventions.md).
 
 ### Security
 - No password, no GUI. Failed logins are delayed and logged.
@@ -1027,6 +1062,7 @@ key TEXT PRIMARY KEY, value TEXT, updated_at TEXT
 -- "queue-guard:stopped"        time and number of removals when the brake stopped it
 -- "queue-guard:resumed"        when somebody let it go on; removals before that no longer count
 -- "queue-guard:removing"       removals asked for but not confirmed yet, per app
+-- "estimator:inputs"           sizes, keep times and planned removals, read by the storage estimator
 -- "alerts.since"   when the check for silent stops ran for the first time
 -- "alerts.last-tick", "alerts.probe"   when it ran last, and its test write
 -- "alerts.discovery-off"   from when the 26 hours count again (discovery off, dry run, or a long gap)
