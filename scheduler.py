@@ -40,6 +40,8 @@ import favorites
 import keep
 import alerts
 import db
+import force_queue
+import season_starts
 import settings
 import trakt_client
 
@@ -63,9 +65,9 @@ RUN_CATCHUP_ON_START = os.getenv("RUN_CATCHUP_ON_START", "false").strip().lower(
 WEBHOOK_PORT = get_int_env("WEBHOOK_PORT", 9191)
 SCRIPT_TIMEOUT = get_int_env("SCRIPT_TIMEOUT_MINUTES", 30) * 60
 PLAYBACK_CHECK_INTERVAL = get_int_env("PLAYBACK_CHECK_INTERVAL", 45)
-# (PLAYBACK_SCRIPT_TIMEOUT removed: the playback check is now in-process, with
-# interruptible bounded waits + per-call timeout=30, so the old subprocess
-# hard-timeout no longer applies.)
+# (PLAYBACK_SCRIPT_TIMEOUT removed: the playback check is now in-process, and
+# every step has its own time limit, so the old subprocess hard-timeout no
+# longer applies.)
 
 # Trakt discovery
 TRAKT_DISCOVERY_ENABLED = os.getenv("TRAKT_DISCOVERY_ENABLED", "false").strip().lower() == "true"
@@ -857,14 +859,13 @@ def playback_check_loop(generation=None):
       - conn + session are created once here and used ONLY by this thread, so we
         sidestep sqlite/requests cross-thread concerns. The poll/webhook paths
         keep using their own subprocesses with their own connections.
-      - shutdown_event is passed to check_active_playback as stop_event, so the
-        long SABnzbd-queue wait (~120s) and the boost retry-backoffs become
-        interruptible: a SIGTERM returns from the wait immediately instead of
-        freezing this thread / delaying container shutdown.
+      - shutdown_event is passed to the steps as stop_event, so a SIGTERM ends
+        them at the next season or title instead of delaying container shutdown.
+        No step waits for a download: what is still to do is in the database.
       - Every step runs in _loop_step(), so any failure is logged and the next
         step still runs — it must NEVER crash the scheduler.
-      - The old 600s subprocess hard-timeout is gone, and timeout=30 is only a
-        per-read timeout, so a slow-drip upstream can still block a call. Each
+      - The old 600s subprocess hard-timeout is gone, and a call's timeout is only
+        a per-read timeout, so a slow-drip upstream can still block a call. Each
         step stamps a heartbeat; playback_watchdog_loop() replaces a stalled
         loop (new `generation`) and this thread exits if it ever wakes up stale.
     """
@@ -892,10 +893,14 @@ def playback_check_loop(generation=None):
 
         # (name, what to call, time limit in seconds for its service calls)
         steps = (
-            # No limit: unlocking a season waits SABNZBD_QUEUE_WAIT_SECONDS on purpose
-            # before it raises the downloads; a limit would silently drop that.
             ("playback", lambda: media_automation.check_active_playback(
-                conn, session=session, stop_event=shutdown_event), None),
+                conn, session=session, stop_event=shutdown_event), 30),
+            # What a play set off, step by step; also retries what failed. No-ops unless
+            # a season is being fetched.
+            ("season-fetch", lambda: season_starts.drive(
+                conn, media_automation, session=session, stop_event=shutdown_event), 30),
+            # Last of the three, so that it sees the downloads they started.
+            ("force-queue", lambda: force_queue.enforce(conn, media_automation, session=session), 20),
             # No-op unless FAVORITES_ENABLED; self-throttled to its own interval.
             ("favorites", lambda: favorites.check_favorites(
                 conn, session=session, stop_event=shutdown_event), 60),

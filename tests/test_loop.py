@@ -279,7 +279,7 @@ class PlaybackLoopTests(LoopCase):
             self.run_loop(forgetful, lambda conn, **kw: seen.append(conn.in_transaction))
         self.assertEqual(seen, [False])
 
-    def test_favorites_has_a_limit_and_playback_has_none(self):
+    def test_playback_and_favorites_have_a_limit(self):
         svc = Service(Answer(200, []))
 
         def call(*a, **kw):
@@ -287,13 +287,13 @@ class PlaybackLoopTests(LoopCase):
 
         with patch.object(ma, "SONARR_URL", "http://sonarr.test"):
             self.run_loop(call, call)
-        self.assertEqual(svc.calls[0].timeout, 30)
+        self.assertLessEqual(svc.calls[0].timeout, 10)
         self.assertLessEqual(svc.calls[1].timeout, 10)
 
 
 class SlowUnlockTests(LoopCase):
-    """The old unlock waits 120 seconds for SABnzbd on purpose, longer than any
-    step limit. A limit there would silently drop the priority boost."""
+    """The downloads of an unlocked season reach SABnzbd minutes later. No step waits
+    for them; a later pass of the loop finds them and puts them in order."""
 
     SERIES = {"id": 42, "title": "Example Show", "tvdbId": 999}
 
@@ -308,7 +308,7 @@ class SlowUnlockTests(LoopCase):
             if call.query.get("name") == "priority":
                 self.boosted.append((call.query["value"], call.query["value2"], self.clock.now - self.began))
                 return Answer(200, {"status": True, "position": 0})
-            # The downloads show up late, only after the long wait.
+            # The downloads show up late, some passes after the unlock.
             late = self.clock.now - self.began >= 120
             return Answer(200, {"queue": {"slots": [
                 {"nzo_id": "nzo-2", "priority": "Normal", "status": "Queued"},
@@ -316,45 +316,42 @@ class SlowUnlockTests(LoopCase):
         if call.path.endswith("/series"):
             return Answer(200, [self.SERIES])
         if call.path.endswith("/episode"):
-            return Answer(200, [{"id": 100 + n, "seasonNumber": 2, "episodeNumber": n, "monitored": True}
-                                for n in (1, 2, 3)])
+            return Answer(200, [{"id": 100 + n, "seasonNumber": 2, "episodeNumber": n, "monitored": True,
+                                 "hasFile": n == 1, "airDateUtc": "2026-01-01T00:00:00Z"} for n in (1, 2, 3)])
         if call.path.endswith("/queue"):
             return Answer(200, {"totalRecords": 2, "records": [
                 {"id": 1, "seriesId": 42, "episodeId": 102, "downloadId": "nzo-2"},
                 {"id": 2, "seriesId": 42, "episodeId": 103, "downloadId": "nzo-3"}]})
         return Answer(200, {"id": 1})
 
-    def test_the_boost_is_finished_however_long_it_takes(self):
-        self.wire, self.boosted = [], []
-        for name, value in {**BASE, "JELLYFIN_USER_IDS": ["user-1"], "SABNZBD_QUEUE_WAIT_SECONDS": 120}.items():
+    def test_downloads_that_come_late_are_put_in_order(self):
+        self.wire, self.boosted, self.passes = [], [], []
+        for name, value in {**BASE, "JELLYFIN_USER_IDS": ["user-1"], "SABNZBD_API_KEY": "x"}.items():
             self.patch(patch.object(ma, name, value))
-        self.patch(patch.object(ma.time, "sleep", side_effect=AssertionError("must use the event")))
+        self.patch(patch.object(ma.time, "sleep", side_effect=AssertionError("no step may wait")))
         svc = Service(self.reply)
         svc.close = lambda: None
         self.patch(patch.object(scheduler.requests, "Session", return_value=svc))
-        interval = scheduler.PLAYBACK_CHECK_INTERVAL
-        self.event(lambda event, seconds: event.set() if seconds == interval else None)
-        self.assertNotEqual(interval, 120)
-        limits = []
 
-        def favorites(*a, **kw):
-            limits.append(self.clock.now)
-            ma.radarr_get("/after", session=kw["session"])  # its own 60 s start now
+        def wait(event, seconds):
+            self.assertEqual(seconds, scheduler.PLAYBACK_CHECK_INTERVAL)
+            self.passes.append(self.clock.now)
+            if self.boosted or len(self.passes) > 20:
+                event.set()
 
+        self.event(wait)
         self.began = self.clock.now
         scheduler._playback_state["generation"] = 5
-        with patch.object(scheduler.favorites, "check_favorites", favorites):
+        with patch.object(scheduler.favorites, "check_favorites"):
             scheduler.playback_check_loop(5)
 
-        self.assertEqual([b[:2] for b in self.boosted], [("nzo-2", "2"), ("nzo-3", "1")])
+        # From last to first: the job that is set to Force last ends on top.
+        self.assertEqual([b[:2] for b in self.boosted], [("nzo-3", "2"), ("nzo-2", "2")])
         self.assertGreaterEqual(self.boosted[0][2], 120)
-        conn = self.connect()
-        self.assertTrue(ma.is_season_unlocked(conn, 42, 2))
-        self.assertTrue(ma.is_season_boosted(conn, 42, 2))
-        self.assertGreaterEqual(limits[0] - self.began, 120)
-        after = [w for w in self.wire if w[2].endswith("/after")]
-        self.assertEqual(len(after), 1)
-        self.assertLessEqual(after[0][4], 10)
+        self.assertGreater(len(self.passes), 1)
+        self.assertTrue(ma.is_season_unlocked(self.connect(), 42, 2))
+        searches = [w for w in self.wire if w[2].endswith("/command")]
+        self.assertEqual(len(searches), 1)
 
 
 # -------------------------------------------------------------- the watchdog

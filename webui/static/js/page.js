@@ -164,6 +164,7 @@
   App.changed = () => {
     renderSaveBar();
     App.renderMenu();
+    App.followPanels();
     if (state.flash && state.flash.kind === "err" && !Object.keys(state.errors).length) say();
   };
 
@@ -323,6 +324,7 @@
     state.errors = {};
     say();
     App.render();
+    App.followPanels();
     $("section-title").focus({ preventScroll: true });   // the button that was pressed is gone
   };
 

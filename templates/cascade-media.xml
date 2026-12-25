@@ -8,7 +8,7 @@
   <Privileged>false</Privileged>
   <Support>https://github.com/normalee1993/cascade-media/issues</Support>
   <Project>https://github.com/normalee1993/cascade-media</Project>
-  <Overview>Automated media management connecting Sonarr, Jellyfin, Seerr, and SABnzbd. Discovers trending and recommended content via Trakt and requests it through Seerr. For TV shows, downloads only the requested season — with progressive unlocking as people watch — so storage stays lean. Playback-aware: starting a preview episode immediately prioritises the next download in SABnzbd.</Overview>
+  <Overview>Automated media management connecting Sonarr, Jellyfin, Seerr, and SABnzbd. Discovers trending and recommended content via Trakt and requests it through Seerr. For TV shows, downloads only the requested season or its first episodes — with progressive unlocking as people watch — so storage stays lean. Playback-aware: starting an episode fetches the rest of its season at the top of the SABnzbd queue. New shows can start with just a few episodes.</Overview>
   <Category>MediaApp:Other Tools:</Category>
   <WebUI>http://[IP]:[PORT:9292]/</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/normalee1993/cascade-media/main/templates/cascade-media.xml</TemplateURL>
@@ -58,7 +58,7 @@
 
   <Config Name="Seerr User ID" Target="SEERR_USER_ID" Default="" Mode="" Description="Numeric Seerr user ID to attribute Trakt discovery requests to. Find it at Settings > Users > Edit a user > the ID is in the page URL (e.g. /settings/users/16/edit = ID 16). Leave empty to use the API key owner (admin)." Type="Variable" Display="always" Required="false" Mask="false"></Config>
 
-  <Config Name="SABnzbd URL" Target="SABNZBD_URL" Default="http://sabnzbd:8080" Mode="" Description="URL of your SABnzbd instance. Required for download priority management (E02 gets Force priority when a preview episode starts playing)." Type="Variable" Display="always" Required="false" Mask="false">http://sabnzbd:8080</Config>
+  <Config Name="SABnzbd URL" Target="SABNZBD_URL" Default="http://sabnzbd:8080" Mode="" Description="URL of your SABnzbd instance. Required for download priority management (the rest of a season moves to the top of the queue when somebody starts watching it)." Type="Variable" Display="always" Required="false" Mask="false">http://sabnzbd:8080</Config>
 
   <Config Name="SABnzbd API Key" Target="SABNZBD_API_KEY" Default="" Mode="" Description="SABnzbd API key. Found at Config > General > API Key." Type="Variable" Display="always" Required="false" Mask="true"></Config>
 
@@ -84,11 +84,19 @@
   <!-- ADVANCED AUTOMATION SETTINGS                                    -->
   <!-- ═══════════════════════════════════════════════════════════════ -->
 
-  <Config Name="New Series Lookback (hours)" Target="NEW_SERIES_LOOKBACK_HOURS" Default="48" Mode="" Description="How far back to look for newly added series during the polling loop." Type="Variable" Display="advanced" Required="false" Mask="false">48</Config>
+  <Config Name="New Series Lookback (hours)" Target="NEW_SERIES_LOOKBACK_HOURS" Default="48" Mode="" Description="How far back each poll looks for newly added series, at least." Type="Variable" Display="advanced" Required="false" Mask="false">48</Config>
 
   <Config Name="Run Catchup on Start" Target="RUN_CATCHUP_ON_START" Default="false" Mode="" Description="Process all existing Sonarr series on container start. Set to true for first-time setup to apply monitoring rules to series already in Sonarr." Type="Variable" Display="advanced" Required="false" Mask="false">false</Config>
 
-  <Config Name="SABnzbd Queue Wait (seconds)" Target="SABNZBD_QUEUE_WAIT_SECONDS" Default="120" Mode="" Description="Seconds to wait for a newly unlocked season to appear in SABnzbd's queue before raising its download priority." Type="Variable" Display="advanced" Required="false" Mask="false">120</Config>
+  <Config Name="New Show: First Episodes" Target="NEW_SHOW_FIRST_EPISODES" Default="0" Mode="" Description="A new show starts with this many episodes of the requested season; the rest follows when somebody starts watching it. 0 = the whole season at once." Type="Variable" Display="advanced" Required="false" Mask="false">0</Config>
+
+  <Config Name="New Show: Last Episode" Target="NEW_SHOW_LAST_EPISODE" Default="false" Mode="" Description="Also fetch the last episode of that season, as soon as it is known. Only counts while the number of first episodes is not 0." Type="Variable" Display="advanced" Required="false" Mask="false">false</Config>
+
+  <Config Name="New Show: Previews" Target="NEW_SHOW_PREVIEWS" Default="true" Mode="" Description="Episode 1 of every other season as a preview. With 0 first episodes the previews always come." Type="Variable" Display="advanced" Required="false" Mask="false">true</Config>
+
+  <Config Name="New Show: What Fetches the Rest" Target="NEW_SHOW_REST_TRIGGER" Default="play" Mode="" Description="play = any episode is started, last-start = the last of the first episodes is started, watched = one episode is finished." Type="Variable" Display="advanced" Required="false" Mask="false">play</Config>
+
+  <Config Name="New Show: Priority of the Rest" Target="NEW_SHOW_REST_PRIORITY" Default="force" Mode="" Description="SABnzbd priority: normal, high or force. Force also downloads while SABnzbd is paused or over its quota. Choose high if you want those brakes." Type="Variable" Display="advanced" Required="false" Mask="false">force</Config>
 
   <Config Name="Playback Check Interval (seconds)" Target="PLAYBACK_CHECK_INTERVAL" Default="45" Mode="" Description="How often to poll Jellyfin for active playback sessions." Type="Variable" Display="advanced" Required="false" Mask="false">45</Config>
 

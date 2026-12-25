@@ -14,17 +14,19 @@
 4. [File Inventory](#file-inventory)
 5. [scheduler.py - The Orchestrator](#schedulerpy---the-orchestrator)
 6. [media_automation.py - Core TV Automation](#media_automationpy---core-tv-automation)
-7. [trakt_discovery.py - Content Discovery Engine](#trakt_discoverypy---content-discovery-engine)
-8. [favorites.py - Favorites Job](#favoritespy---favorites-job)
-9. [keep.py - What stays](#keeppy---what-stays)
-10. [webui/ - Settings Web GUI](#webui---settings-web-gui)
-11. [Shared modules: settings, db, alerts, ops](#shared-modules-settings-db-alerts-ops)
-12. [Environment Variables - Complete Reference](#environment-variables---complete-reference)
-13. [Database Schema](#database-schema)
-14. [API Integrations](#api-integrations)
-15. [Execution Flows](#execution-flows)
-16. [Filter Pipeline](#filter-pipeline)
-17. [Docker and Deployment](#docker-and-deployment)
+7. [season_starts.py - New shows start small](#season_startspy---new-shows-start-small)
+8. [force_queue.py - The order in SABnzbd](#force_queuepy---the-order-in-sabnzbd)
+9. [trakt_discovery.py - Content Discovery Engine](#trakt_discoverypy---content-discovery-engine)
+10. [favorites.py - Favorites Job](#favoritespy---favorites-job)
+11. [keep.py - What stays](#keeppy---what-stays)
+12. [webui/ - Settings Web GUI](#webui---settings-web-gui)
+13. [Shared modules: settings, db, alerts, ops](#shared-modules-settings-db-alerts-ops)
+14. [Environment Variables - Complete Reference](#environment-variables---complete-reference)
+15. [Database Schema](#database-schema)
+16. [API Integrations](#api-integrations)
+17. [Execution Flows](#execution-flows)
+18. [Filter Pipeline](#filter-pipeline)
+19. [Docker and Deployment](#docker-and-deployment)
 
 ---
 
@@ -52,7 +54,7 @@ Jellyseerr → Settings → Services → Sonarr → [your Sonarr server] → edi
 
 **Why this is required.** When Seerr creates a series in Sonarr with `addOptions.searchForMissingEpisodes: true` (the Seerr default), Sonarr immediately queues a `MissingEpisodeSearch` command. That command snapshots every monitored episode ID at queue time — when Sonarr's default makes every episode `monitored=true` — and serially grabs them over ~60–120 seconds. The running command does NOT re-check episode `monitored` state per iteration, and Sonarr returns `409 Conflict` for any `DELETE /api/v3/command/{id}` against a command in `started` status (and commands transition `queued → started` in <1 second). No code-level fix in cascade-media can intercept this in time.
 
-With auto-search disabled at the Seerr layer, Seerr passes `searchForMissingEpisodes: false` when creating the series in Sonarr. No `MissingEpisodeSearch` fires. cascade-media's explicit `SeasonSearch` (target season) and `EpisodeSearch` (preview E01s) at ~T+17 s are the ONLY searches that run, with monitoring already correct before they trigger.
+With auto-search disabled at the Seerr layer, Seerr passes `searchForMissingEpisodes: false` when creating the series in Sonarr. No `MissingEpisodeSearch` fires. cascade-media's own searches (`SeasonSearch` for the target season and `EpisodeSearch` for the previews, or one `EpisodeSearch` if the show starts small) at ~T+17 s are the ONLY searches that run, with monitoring already correct before they trigger.
 
 **Cost:** ~15 second delay between Seerr "Request" and first NZB grab (vs. ~2 s with auto-search on). Movies (Radarr) are unaffected — different setting, different code path.
 
@@ -66,9 +68,9 @@ Cascade Media is an automated media management system that:
 
 1. **Discovers** new movies and TV shows via Trakt (trending, popular, anticipated, recommended, watchlist) and, optionally, an AI model
 2. **Requests** discovered content through Seerr (which routes to Sonarr/Radarr for downloading)
-3. **Manages TV show downloads intelligently** - only downloads Season 1 fully + Episode 1 of other seasons as "previews"
+3. **Manages TV show downloads intelligently** - only downloads the requested season, or its first episodes, + Episode 1 of other seasons as "previews"
 4. **Monitors watch progress** via Jellyfin - when a user watches enough of a season, automatically unlocks the next
-5. **Detects active playback** - when a user starts playing a preview Episode 1, immediately unlocks that full season
+5. **Detects active playback** - when a user starts an episode of a season that is not complete yet, fetches the rest of it at once
 6. **Boosts download priority** in SABnzbd for actively-watched content
 7. **Protects favorites** (optional) - a Jellyfin heart tags the title for cleanup tools and upgrades a movie
 8. **Says when something is wrong** - by mail or webhook, also when a part of it silently stops
@@ -76,10 +78,10 @@ Cascade Media is an automated media management system that:
 ### The "Cascade" Philosophy
 
 Instead of downloading entire series upfront, the system creates a cascade effect:
-- Full Season 1 downloads immediately
+- The requested season downloads immediately: all of it, or only its first episodes (`NEW_SHOW_FIRST_EPISODES`)
 - Episode 1 of every other season downloads as a preview
 - When a user watches ~75% of a season, the next season auto-unlocks
-- When a user starts playing any preview E01, that full season unlocks immediately
+- When a user starts playing a preview, or an episode of a season that started small, that full season unlocks immediately
 - This continues cascading through all seasons as the user watches
 
 ---
@@ -129,7 +131,8 @@ SCHEDULER (scheduler.py) orchestrates everything:
   - Small jobs: after every poll -> housekeeping.py
   - Startup catch-up (off by default): once -> media_automation.py catchup
   In its own process:
-  - Playback loop: every 45 s -> steps "playback", "favorites" and "keep"
+  - Playback loop: every 45 s -> steps "playback", "season-fetch", "force-queue",
+    "favorites" and "keep"
   - Watchdog: every 60 s, and every 15 min the check for silent stops (alerts.py)
   - Settings web GUI on port 9292 (webui/)
 ```
@@ -142,6 +145,8 @@ SCHEDULER (scheduler.py) orchestrates everything:
 |------|---------|
 | `scheduler.py` | Orchestrator - scheduling, authenticated webhook server, playback loop and its watchdog, concurrency |
 | `media_automation.py` | TV show lifecycle - monitoring, unlocking, queue management; matched-by-ID auto-import (Sonarr and Radarr); the HTTP helpers for all services in the house |
+| `season_starts.py` | New shows start small, and the fetch of every unlocked season (v1.16.0) |
+| `force_queue.py` | The order of those downloads in SABnzbd (v1.16.0) |
 | `trakt_discovery.py` | Content discovery - Trakt + TMDB + Seerr with 13-stage filter + AI (Gemini) source, `validate`, `test-alert` |
 | `taste_profile.py` | Statistical taste profile for AI discovery (v1.10.0) - Trakt/TMDB/Jellyfin stats rendered into the prompt |
 | `favorites.py` | Favorites job (v1.12.0) - Jellyfin hearts -> Radarr profile upgrade + tag, Sonarr tag, SABnzbd priority |
@@ -161,7 +166,7 @@ SCHEDULER (scheduler.py) orchestrates everything:
 | `webui/schema.py` | Catalogue of every setting, by page: type, default, limits, help, restart flag. **Must change with `.env.example`** |
 | `webui/server.py` | Password-protected GUI HTTP server (thread of the scheduler): login, cross-site check, route tables, configuration, restart |
 | `webui/features.py` | Which part is live, in dry run or off, and what waits for a restart (v1.15.0) |
-| `webui/panels/` | Routes of the page's panels: `status.py`, `trakt.py`, `keep.py`, and `lookup.py` for names (v1.15.0) |
+| `webui/panels/` | Routes of the page's panels: `status.py`, `trakt.py`, `keep.py`, `shows.py` (v1.16.0), and `lookup.py` for names (v1.15.0) |
 | `webui/runs.py` | The last poll, in memory (v1.15.0) |
 | `webui/db.py` | Read-only database queries for the panels (v1.15.0) |
 | `webui/jobs.py` | Longer work in child processes, with progress (v1.15.0) |
@@ -208,14 +213,14 @@ All but the main thread are daemon threads.
 | Main | always | Prepares the database, starts the others, then the poll loop every `RUN_INTERVAL_MINUTES` with housekeeping after each poll; handles SIGTERM/SIGINT |
 | Webhook server | always | `BoundedThreadingHTTPServer` on `WEBHOOK_PORT`. Each connection gets a thread and a 30 s deadline timer, at most `MAX_WEBHOOK_CONNECTIONS` at once |
 | Webhook workers (3) | always | One child process per queued series, so up to three webhooks run side by side |
-| Playback loop (`playback-<n>`) | always | Every `PLAYBACK_CHECK_INTERVAL` seconds its steps, one after another: `playback` (`media_automation.check_active_playback`, no time limit), then `favorites` (`favorites.check_favorites`) and `keep` (`keep.check`), each 60 s in total, 10 s per call, one try. Owns one SQLite connection and one `requests.Session` |
+| Playback loop (`playback-<n>`) | always | Every `PLAYBACK_CHECK_INTERVAL` seconds its steps, one after another: `playback` (`media_automation.check_active_playback`, 30 s in total), `season-fetch` (`season_starts.drive`, 30 s), `force-queue` (`force_queue.enforce`, 20 s), then `favorites` (`favorites.check_favorites`) and `keep` (`keep.check`), 60 s each. 10 s per call, one try. Owns one SQLite connection and one `requests.Session` |
 | Playback watchdog | always | Every 60 s: starts a fresh loop if no step finished for max(10 × interval, 15 min); the stale one ends if it ever wakes. Every 15 min: `alerts.tick()` on its own short-lived connection |
 | Trakt discovery | `TRAKT_DISCOVERY_ENABLED` | Sleeps until `TRAKT_DISCOVERY_TIME`, then runs discovery as a child process |
 | Web GUI (`webui`) | `WEBUI_PASSWORD` set | HTTP server on `WEBUI_PORT`, one thread per request |
 | `trakt-signin` | while a sign-in code waits | Asks Trakt every few seconds whether the code was approved |
 | `job-<name>` | while a job of the settings page runs | Reads the progress of its child process |
 
-**Steps of the playback loop** (`_loop_step`). Each step has its own error boundary: a failure is logged (with a traceback the first time in a row) and the next step still runs. A heartbeat before and after each step names it, so the watchdog can say which one hung. A step with a time limit runs inside `media_automation.call_policy()`. A database transaction a step left open is rolled back and logged as an error. The loop stops between steps on shutdown or when it was replaced. The `playback` step has no limit because unlocking a season waits `SABNZBD_QUEUE_WAIT_SECONDS` on purpose before it raises the downloads.
+**Steps of the playback loop** (`_loop_step`). Each step has its own error boundary: a failure is logged (with a traceback the first time in a row) and the next step still runs. A heartbeat before and after each step names it, so the watchdog can say which one hung. A step with a time limit runs inside `media_automation.call_policy()`. A database transaction a step left open is rolled back and logged as an error. The loop stops between steps on shutdown or when it was replaced. No step waits for a download (since v1.16.0): what is still to do for a season is in `season_starts`, and every pass goes on from there.
 
 ### Locks
 
@@ -229,6 +234,7 @@ All but the main thread are daemon threads.
 | `_state_lock`, `_validate_lock` in `webui/server.py` | in process | Saving settings; one connection test at a time |
 | `_lock` in `webui/jobs.py` | in process | The list of jobs, so that only one heavy job runs at a time |
 | `claim_series_for_processing` | row in `processed_series` | One process sets up a series; a claim older than `STALE_CLAIM_MINUTES` can be taken over |
+| `season_starts.claim` | row in `unlocked_seasons` | One caller fetches a season; poll, loop and two viewers can come at the same time |
 | `db.claim_every`, `db.once` | row in `app_state` | One caller per interval; a thing that must happen once |
 | `db.lock(name)` | file `.lock-<name>` in the data folder | One process at a time; the kernel frees it if the process dies |
 
@@ -274,42 +280,47 @@ Movies go Trakt -> Seerr -> Radarr directly and need nothing from this script, w
 | (none) | Run all polling tasks |
 | `catchup` | Process all existing series (one-time) |
 | `webhook <id>` | Process single series by Sonarr ID |
-| `playback` | Check active Jellyfin sessions |
-| `reprocess <id>` | Clear and reprocess a series. A dry run clears nothing |
-| `list` | Display all processed series |
+| `playback` | Check active Jellyfin sessions once, and go on with the seasons that are being fetched |
+| `reprocess <id>` | Clear and reprocess a series, `season_starts` included. A dry run clears nothing |
+| `list` | Display all processed series, and the seasons that wait or are being fetched |
 
 `--dry-run` works with every command (v1.13.2).
 
 ### Core Task Flows
 
 #### Task 1: Initial Monitoring for New Series
-1. Fetch all Sonarr series, filter by lookback window (`NEW_SERIES_LOOKBACK_HOURS`)
+1. Fetch all Sonarr series, filter by the date they were added: at least `NEW_SERIES_LOOKBACK_HOURS` back, and back to the last poll that left no new show open (v1.16.0)
 2. For each new series:
    - Query Seerr for requested seasons
    - Determine the target seasons: Seerr request > existing files > Season 1
    - Claim the series in the database (one process only)
-   - Monitor: ALL episodes for target seasons, E01 only for others, no specials (season flags with `POST /seasonpass`, then bulk `PUT /episode/monitor`)
+   - Monitor: ALL episodes for target seasons, E01 only for others, no specials. With `NEW_SHOW_FIRST_EPISODES` above 0: what [`season_plan()`](#season_startspy---new-shows-start-small) says (season flags with `POST /seasonpass`, then bulk `PUT /episode/monitor`)
    - Wait 15s + re-apply monitoring (Sonarr's background tasks may re-monitor)
-   - Search: SeasonSearch for targets, EpisodeSearch for E01s
+   - Search: SeasonSearch for targets, EpisodeSearch for E01s. A small start: the waiting rows are written, then one EpisodeSearch for everything it wants; if that fails, the whole set-up is repeated
    - 3x cleanup passes (after 10s, 20s, 30s): re-apply monitoring, cancel unwanted downloads
-   - Record unlocked seasons, mark the series done. If anything failed, the claim is dropped and the next poll tries again
+   - Record unlocked seasons (of a small start only those without a rest), mark the series done. If anything failed, the claim is dropped and the next poll tries again
 
 > **REQUIRED setup for this flow to work correctly:** Jellyseerr/Overseerr must have "Enable Automatic Search" **unchecked** on each Sonarr server. Otherwise Sonarr fires its own `MissingEpisodeSearch` at series-add time and grabs every episode of every season before cascade-media's monitoring can take effect. See [Required external configuration](#required-external-configuration) for the why and the history.
 
 #### `determine_target_season` Priority
 1. Seerr request with specific seasons -> all requested seasons
-2. Seerr request for every season -> Season 1 only (prevents mass download)
+2. Seerr request for every season -> Season 1 as the only target (prevents mass download)
 3. Seerr "remaining" request -> lowest season without files
-4. No Seerr request, files exist -> every season with files
-5. No data -> Season 1
+4. No Seerr request, an earlier try of this set-up did not get to its end -> the seasons it was about
+5. No Seerr request, files exist -> every season with files
+6. No data -> Season 1
 
 Pending and declined Seerr requests are ignored.
 
+**Catch-up** (`process_existing_series`): a season with files counts as unlocked and gets its season flag, so later episodes arrive (v1.16.0). If new shows start small, a season whose files are no more than such a start, while more has aired, becomes a waiting row instead; nothing is searched. Seasons that have a row already stay as they are.
+
 #### Task 2: Watch Progress Monitoring
 - For each Jellyfin user in `JELLYFIN_USER_IDS`: query watched episodes
-- E01 of a locked season watched -> unlock that season (E02 gets Force priority)
+- E01 of a locked season watched -> unlock that season. In a season that started small, any episode watched since then (see `NEW_SHOW_REST_TRIGGER`)
+- What was marked as watched in one go unlocks nothing by these two rules, see `marks()` under [season_starts.py](#season_startspy---new-shows-start-small)
+- For a show that started small only episodes watched since its set-up count (`processed_series.processed_at`), and for one whose set-up is still to come only those since it was added or, if later, since the set-up was first tried (`setup:<sonarr id>` in `app_state`)
 - Season progress = watched / **aired** episodes according to Sonarr. If >= `WATCH_THRESHOLD` and the next season is not unlocked: unlock it
-- Unlock = switch on the season itself, then all its episodes, SeasonSearch, record, wait `SABNZBD_QUEUE_WAIT_SECONDS`, boost. The season flag matters because Sonarr gives episodes announced later the state of their season (v1.13.4)
+- Unlock = claim the season in the database, then switch on the season itself and all its episodes, SeasonSearch. The `season-fetch` step repeats whatever failed and looks for what is missing (v1.16.0). The season flag matters because Sonarr gives episodes announced later the state of their season (v1.13.4)
 
 #### One-time repair of missed episodes (v1.13.4)
 Until v1.13.3 an unlock left the season flag off, so episodes announced later were never fetched. The first poll after the update looks once at unlocked seasons whose flag is off, in shows that are monitored. An episode counts as **missed** if it aired after the unlock, has no file, is not monitored and has no history at all in Sonarr. A deleted file leaves a history, so what somebody deleted stays away.
@@ -319,12 +330,13 @@ Until v1.13.3 an unlock left the season flag off, so episodes announced later we
 
 #### Task 3: Playback Detection
 - Poll Jellyfin sessions every `PLAYBACK_CHECK_INTERVAL` seconds
-- A tracked user plays E01 of a locked season -> unlock immediately
-- Boost with force_e02=True (E02=Force priority, E03+=High)
+- A tracked user plays E01 of a locked season, or any episode of a season that started small -> unlock immediately
+- The downloads get `NEW_SHOW_REST_PRIORITY`
 
 #### Task 4: SABnzbd Priority Boosting
 - Match Sonarr queue -> SABnzbd queue by nzo_id
-- Unlocked season: High(1), or Force(2) for E02. Looks up to 3 times, once per season (`priority_boosts`)
+- Season that is being fetched (`force_queue.py`, every pass of the loop): with priority `force` its missing episodes stand on top of the queue, first those after the played one, then earlier gaps; two people's shows take turns. `high` and `normal` only raise. A next season unlocked by `WATCH_THRESHOLD` gets High
+- While SABnzbd stands still because its disk is full, nothing is set to Force; one alert (`sabnzbd-disk-full`)
 - Priorities are only ever raised, a paused job is not touched, and the whole queue is read (v1.13.4)
 - In-progress boost: a new episode of an unlocked season someone played within `INPROGRESS_BOOST_WINDOW_DAYS` -> High, once per episode (`episode_boosts`)
 
@@ -332,7 +344,7 @@ Until v1.13.3 an unlock left the season flag off, so episodes announced later we
 - With `AUTO_IMPORT_BLOCKED`: import downloads that Sonarr/Radarr hold back as "matched by ID", see the note under [Sonarr](#sonarr)
 
 #### Task 6: Database Cleanup
-- Remove entries for series deleted from Sonarr from `processed_series`, `unlocked_seasons`, `priority_boosts` and `episode_boosts`. Skipped when Sonarr's answer looks incomplete
+- Remove entries for series deleted from Sonarr from `processed_series`, `unlocked_seasons`, `priority_boosts`, `episode_boosts` and `season_starts`. Skipped when Sonarr's answer looks incomplete
 
 #### Task 7: Queue Cleanup
 - While a new series is set up: cancel its downloads that hold only unmonitored episodes. A double episode with one wanted half stays. If the queue can't be read completely, nothing is cancelled
@@ -358,6 +370,71 @@ All calls use `_api_request_with_retry()`: 30 s timeout, up to 3 attempts.
 | `sabnzbd_set_priority` | True only if SABnzbd confirms a position in the queue |
 | `sabnzbd_raise_priority(slot, level)` | Never lowers a priority and never touches a paused job |
 | `sabnzbd_switch(nzo_id, index)` | Moves a job to a position in the queue |
+
+---
+
+## season_starts.py - New shows start small
+
+### Purpose
+Added in v1.16.0. With `NEW_SHOW_FIRST_EPISODES` above 0 a new show starts with a few episodes, and the first play fetches the rest of the season. The rules for people are in the [README](README.md#new-shows-that-start-small). With `0` a new show gets the same requests as in v1.15.0.
+
+The second half of the module is used with every setting: **every** unlock is claimed and carried out here, also for older shows and for a next season.
+
+`media_automation.py` hands itself in as `api`; neither this module nor `force_queue.py` imports it. Table: `season_starts`, see [Database Schema](#database-schema). `unlocked_seasons` keeps its meaning, "the whole season was asked for", so a waiting season has no row there. An older image sees it as locked and still unlocks it on episode 1. It does not go on with a season that is just being fetched.
+
+### Set-up
+`season_plan()` is a pure function: for each season `kind` (`start`, `preview` or `whole`), the `wanted` episode numbers, the season `flag` and whether a rest exists.
+- First episodes = the first N of the sorted list, without season 0 and episode 0. Episodes with a file stay switched on.
+- The last episode is the highest number, but only if that is certain: it is marked as a season or series finale, a later season exists, the show has ended, or nothing aired for 14 days and nothing is announced. Otherwise it is added later.
+- The season flag is off while a season waits: with the flag on, Sonarr would switch on every episode announced later.
+- If all of a finished season is wanted anyway, it counts as unlocked and gets no row.
+
+The settings of that moment are stored with the season (`first_count`, `want_last`), so changing the number later does not touch it.
+
+### What starts the rest
+| Trigger | Found by | `unlocked_by` |
+|---|---|---|
+| An episode is playing | Step `playback` of the loop, `check_active_playback()` | `playback:<name>` |
+| A play the loop missed | Poll, `check_recent_plays()`: Jellyfin's activity log of the last 48 hours. Not with the trigger `watched` | `activity-log:<user id>` |
+| An episode is marked as played | Poll, `check_user_progress()` | `watched-e<nn>:<name>` |
+| The season flag is on, and the row is older than 10 minutes | Poll, `maintain()` | `monitored-in-sonarr` |
+
+- `wakes()` applies `NEW_SHOW_REST_TRIGGER`. Plays before `started_at` never count.
+- `marks()`: three or more shows of one user marked within 2 minutes are a list, not plays. For a show that started small, or whose set-up is not done yet, two of its seasons within 2 minutes are marks as well. The times are remembered per user in `app_state` (`marked:<user id>`), because the date of a show moves when it is really watched later. 
+- `watching()`: the 75% rule opened the season and somebody presses Play in it while it is still being fetched. Once per season, its row gets the priority, the episode and the time of that play. Not with the trigger `watched`.
+- Flags switched on in more than 3 shows at once: nothing is fetched, one alert (`seasons-switched-on`).
+- `claim()` decides who fetches: one `INSERT … ON CONFLICT DO NOTHING` into `unlocked_seasons`, in the same transaction as the row's change to `fetching`. Poll, loop and two viewers can't start a season twice.
+
+### The fetch
+`advance()` does the next steps for one season. Each step is stored after it was done and is safe to repeat.
+1. Season flag on, all episodes on, except a first episode that is off again and has no file: it was watched and deleted. If the season was opened without a play in it (75% rule, switched on in Sonarr), that one comes too. If only the flag fails, the episodes still come and the flag is tried again. Nothing happens while the show is still being set up.
+2. One `SeasonSearch`, if something that has aired is missing.
+3. Nothing aired is missing: `done`. Later episodes arrive through the season flag.
+4. Still missing and not in Sonarr's queue: `EpisodeSearch` for at most 10 episodes, 30 minutes after the last search, then after 3, 12 and 24 hours, then every 24 hours.
+5. A release that Sonarr holds back because SABnzbd was away is handed over as soon as SABnzbd answers, one per pass.
+6. After 7 days: `done`, with a warning in the log.
+
+`drive()` is the loop step around it: seasons younger than 30 minutes at every pass, older ones every 5 minutes.
+
+### Looking after small shows
+`maintain()`, at every poll:
+- First episodes or a last episode announced later are switched on and searched, but only numbers that are not in `wanted` yet. So a deleted file does not come back while the season waits.
+- A show that started small gets `monitorNewItems = none` in Sonarr, once. A season announced later gets a row and its episode 1 (none with `NEW_SHOW_PREVIEWS=false`).
+- First episodes nobody had are searched again 3, 12 and 24 hours after the last search, then daily, for 7 days after the set-up. Only in seasons that wait: a season so short that the first episodes are all of it is searched once. Never one that was here before, and never those of a catch-up.
+- A waiting season that an older image has unlocked is closed.
+
+**Dry run:** no row and no request that writes; each trigger is logged once per process.
+
+---
+
+## force_queue.py - The order in SABnzbd
+
+Added in v1.16.0. `enforce()` is the loop step after `season-fetch`. It looks only at downloads of seasons in state `fetching` that bring an episode nobody has yet.
+
+- **Priority `force`:** `wanted_order()` puts the episodes from the played one on first, by distance, then earlier gaps; ties go to the latest play. A download with several episodes counts as its lowest. `moves()` compares this with the top of SABnzbd's queue and works from last to first: a job without Force gets it, which puts it on top; a job that has it is moved with `switch`. If the order is right, nothing is sent.
+- **Priority `high` or `normal`:** jobs are only raised, without an order. A next season unlocked by `WATCH_THRESHOLD` starts with `high`. The first play in it raises it to `NEW_SHOW_REST_PRIORITY`, never lowers it; not with the trigger `watched`.
+- **Left alone:** paused jobs. While a Repair job is in the queue nothing is switched, only raised.
+- **Full disk:** Force would make a stopped SABnzbd go on. If its queue is paused and the free space is below its own limit plus the biggest job, or below 1 GB, nothing is forced and one alert is sent (`sabnzbd-disk-full`). SABnzbd has no field that says "disk full", so this is a conclusion: a pause by hand on a nearly full disk looks the same.
 
 ---
 
@@ -565,7 +642,7 @@ A browser page (v1.13.0, rebuilt in v1.15.0) for viewing and changing every sett
 - Saved settings go to `gui_settings.json` next to the SQLite DB (`/data`, mode 660, written atomically). The container's `.env` is never modified.
 - `webui.overlay.apply()` is the first thing every entrypoint does (`scheduler.py`, `media_automation.py`, `trakt_discovery.py`, and `settings.py` for everything that imports it): it layers the file over `os.environ` before any configuration is read. **GUI values win over `.env`.** A missing or corrupt file is ignored (never blocks startup).
 - `--dry-run` on the command line sets `DRY_RUN=true` after that (v1.13.2), so it also wins over a saved `DRY_RUN=false`. `scheduler.py --dry-run` hands the flag to every poll, webhook and discovery run it starts. An `-e DRY_RUN=true` given to `docker exec` does not. Older images ignore the flag and run for real.
-- Poll, webhook, discovery and `docker exec` runs are fresh processes, so they pick up saved settings on their next run. Settings read by the long-running scheduler process (its schedule, the in-process playback monitor and favorites job, service URLs/keys, `WEBHOOK_SECRET`) carry `restart=True` in the schema and apply after **Restart scheduler**. `KEEP_*`, `MAINTAINERR_URL`, the Trakt app and the alert settings are read live, and `AUTO_IMPORT_BLOCKED` only by the poll, so these need no restart.
+- Poll, webhook, discovery and `docker exec` runs are fresh processes, so they pick up saved settings on their next run. Settings read by the long-running scheduler process (its schedule, the in-process playback monitor and favorites job, service URLs/keys, `WEBHOOK_SECRET`) carry `restart=True` in the schema and apply after **Restart scheduler**. `KEEP_*`, `MAINTAINERR_URL`, `NEW_SHOW_*`, the Trakt app and the alert settings are read live, and `AUTO_IMPORT_BLOCKED` only by the poll, so these need no restart.
 - **What waits for a restart** (`features.py`): `server.start()` calls `remember_running()`, which keeps the values of all `restart=True` settings. `waiting_keys()` returns those that differ from what a new process would read now, so changing a setting back takes it off the list. That is read from the file, not from the scheduler's environment, so a file that `ops.py restore` has replaced counts too.
 - Restart = graceful shutdown (same path as SIGTERM) followed by `os.execv` of `scheduler.py`. It keeps PID 1, so it works with any container restart policy and never needs `docker compose`.
 - Protected keys are never taken from the GUI file: `WEBUI_PASSWORD`, `WEBUI_PORT`, `WEBUI_ENABLED` (reserved, not used), `WEBHOOK_PORT`, `DATA_DIR`, `DB_PATH`, `CONFIG_OVERRIDES_PATH`.
@@ -599,6 +676,7 @@ The page never hides a changed or wrong field, whatever `show_if` or Advanced sa
 | `discovery` | Picks and lists | `TRAKT_DISCOVERY_ENABLED` |
 | `hearts` | Keeping titles | `FAVORITES_ENABLED`, `FAVORITES_DRY_RUN` |
 | `keep` | Keeping titles | `KEEP_MODE`; `on` is a dry run while `FAVORITES_DRY_RUN` is on |
+| `shows` | New shows and seasons | `season_starts.describe()`; no database. Its two buttons fill in fields and save nothing |
 | `profiles` | Keeping titles | Like `keep` if `KEEP_MANAGE_PROFILES` is on, otherwise `off` |
 | `imports` | New shows and seasons | `AUTO_IMPORT_BLOCKED` |
 
@@ -617,6 +695,7 @@ The page never hides a changed or wrong field, whatever `show_if` or Advanced sa
 | `POST /api/trakt/connect`, `/api/trakt/cancel` | Start / abandon a Trakt device-code sign-in |
 | `GET /api/keep` | Keeping titles: the mode, `counts`, `preview` (dry run only), the 20 `recent` decisions and what is `held` (live only), `leftover` (off, but titles were marked `leave-early`). Titles in `keep:not-there` are not counted. `held` has the `reasons` as sentences, `early` (so many will get `leave-early`) and a `fingerprint` of everything that is held |
 | `POST /api/keep/confirm` | **Let them go**: `{"fingerprint"}` from the page's last `GET /api/keep`. Runs the function behind `keep.py confirm`, under the same lock. 409 if something else is held by now, while the part is not live, or while the scheduler is busy with the same titles for more than 20 s |
+| `GET /api/shows/examples` | New shows and seasons: the sentence for each choice of first episodes, last episode and previews, for a show with 3 seasons of 8 episodes |
 | `GET /api/lookup/people`, `/api/lookup/profiles` | `{"items": [{"value", "label"}]}`: Jellyfin accounts, Radarr's quality profiles. Good answers are kept for 60 s; 502 if the service doesn't answer or is not set up |
 
 Errors are `{"error": "…"}`. A body over 256 KB gets 413. Any crash inside a route is a 500 with a neutral text; the log gets the path, the kind of error, file and line, never the query, the body or the error's own text.
@@ -714,8 +793,9 @@ Defaults and meaning are in the [README table](./README.md#environment-variables
 | Services | `SONARR_URL`, `SONARR_API_KEY`, `RADARR_URL`, `RADARR_API_KEY`, `JELLYFIN_URL`, `JELLYFIN_API_KEY`, `SEERR_URL`, `SEERR_API_KEY`, `SABNZBD_URL`, `SABNZBD_API_KEY` | `media_automation.py`, `trakt_discovery.py` (requests, AI do-not-suggest list, `validate`) |
 | Users | `JELLYFIN_USER_IDS` | `media_automation.py`, `favorites.py`, `validate` |
 | | `SEERR_USER_ID` | `trakt_discovery.py` |
-| Cascade | `WATCH_THRESHOLD`, `NEW_SERIES_LOOKBACK_HOURS`, `INPROGRESS_BOOST_WINDOW_DAYS`, `SABNZBD_QUEUE_WAIT_SECONDS`, `AUTO_IMPORT_BLOCKED` | `media_automation.py` |
+| Cascade | `WATCH_THRESHOLD`, `NEW_SERIES_LOOKBACK_HOURS`, `INPROGRESS_BOOST_WINDOW_DAYS`, `AUTO_IMPORT_BLOCKED` | `media_automation.py` |
 | | `DRY_RUN` | every script |
+| New shows | `NEW_SHOW_FIRST_EPISODES`, `NEW_SHOW_LAST_EPISODE`, `NEW_SHOW_PREVIEWS`, `NEW_SHOW_REST_TRIGGER`, `NEW_SHOW_REST_PRIORITY` | `season_starts.py`, `media_automation.py`; read live, no restart |
 | Scheduler and webhook | `RUN_INTERVAL_MINUTES`, `PLAYBACK_CHECK_INTERVAL`, `RUN_CATCHUP_ON_START`, `WEBHOOK_PORT`, `WEBHOOK_SECRET`, `MAX_WEBHOOK_CONNECTIONS`, `MAX_PENDING_WEBHOOKS`, `SCRIPT_TIMEOUT_MINUTES`, `TRAKT_SCRIPT_TIMEOUT` | `scheduler.py` |
 | | `LOG_LEVEL` | `media_automation.py`, `trakt_discovery.py` |
 | Web GUI | `WEBUI_PASSWORD` (unset = GUI off; only settable in `.env`), `WEBUI_PORT` | `webui/server.py`, `ops.py` |
@@ -814,10 +894,29 @@ sonarr_id INTEGER PRIMARY KEY, title TEXT, processed_at TEXT, status TEXT
 sonarr_id INTEGER, season_number INTEGER, unlocked_by TEXT, unlocked_at TEXT
 PRIMARY KEY (sonarr_id, season_number)
 -- unlocked_by: "initial_setup", "existing_content" (catch-up), username (next season),
---              "watched-e01:username", "playback:username"
+--              "watched-e01:username" (the number of the watched episode), "playback:username", "activity-log:user id" (a play the loop
+--              missed), "monitored-in-sonarr" (somebody switched the season on by hand)
+-- A row means the whole season was asked for. A season that started small gets it at its first play.
 ```
 
-**`priority_boosts`** - Seasons whose downloads were moved up in SABnzbd. Owner: `media_automation.py`
+**`season_starts`** (v1.16.0) - Seasons that wait for their first play or are being fetched. Owner: `season_starts.py`
+```sql
+sonarr_id INTEGER, season_number INTEGER, title TEXT, kind TEXT, first_count INTEGER, want_last INTEGER,
+wanted TEXT, known_total INTEGER, start_complete INTEGER, state TEXT, started_at TEXT,
+triggered_at TEXT, triggered_by TEXT, trigger_episode INTEGER, priority TEXT,
+monitored_at TEXT, searched_at TEXT, search_rounds INTEGER, finished_at TEXT
+PRIMARY KEY (sonarr_id, season_number)
+-- kind: "start" (requested season) | "preview" (episode 1 only) | "unlock" (an older show, or a next season)
+-- state: "waiting" -> "fetching" -> "done"
+-- first_count, want_last: the settings when the show was set up
+-- wanted: JSON list of the episode numbers that were switched on once; they are never fetched a second
+--         time, so a deleted file stays away
+-- known_total: episodes known at the last look; start_complete: 1 = nothing can be added to the start any more
+-- started_at: plays before it do not count
+-- monitored_at, searched_at, search_rounds: the steps of the fetch that are done
+```
+
+**`priority_boosts`** - Seasons whose downloads were moved up in SABnzbd. No longer written since v1.16.0. Owner: `media_automation.py`
 ```sql
 sonarr_id INTEGER, season_number INTEGER, boosted_at TEXT
 PRIMARY KEY (sonarr_id, season_number)
@@ -870,6 +969,12 @@ PRIMARY KEY (media_type, ext_id)
 key TEXT PRIMARY KEY, value TEXT, updated_at TEXT
 -- value: JSON
 -- "alert:<key>"    what was sent: {"first", "last", "sent"}
+-- "small-start:<sonarr id>"   the show was set up small; 1 once Sonarr's monitorNewItems is "none"
+-- "setup:<sonarr id>"         until a set-up is done: when it was first tried, and the seasons it is about (a repeated
+--                             one must not guess from files). Plays before that time do not count
+-- "marked:<user id>"          times at which lists or whole shows were marked as watched
+-- "new-series:looked-until"   start of the last poll that left no new show open
+-- "every:season-fetch"        the last look at seasons that have been fetched for more than 30 minutes
 -- "alerts.since"   when the check for silent stops ran for the first time
 -- "alerts.last-tick", "alerts.probe"   when it ran last, and its test write
 -- "alerts.discovery-off"   from when the 26 hours count again (discovery off, dry run, or a long gap)
@@ -945,14 +1050,15 @@ Every request to Jellyfin carries `Authorization: MediaBrowser Token="<key>"` (J
 |----------|--------|-------|
 | `/series`, `/series/{id}`, `/series?tvdbId={id}` | GET | List / get series |
 | `/seasonpass` | POST | Switch seasons on or off. Changes only the season flags; `PUT /series/{id}` would also set every episode |
-| `/series/editor` | PUT | Add or remove the tags `favorites` and `leave-early` |
+| `/series/editor` | PUT | Add or remove the tags `favorites` and `leave-early`; `monitorNewItems` of shows that started small |
 | `/episode?seriesId={id}` | GET | Get episodes |
 | `/episode/{id}` | PUT | Monitor one episode (catch-up) |
 | `/episode/monitor` | PUT | Monitor many episodes at once (new series, season unlock, repair) |
-| `/history/series?seriesId={id}&seasonNumber={n}` | GET | Has an episode ever been grabbed, imported or deleted? (repair) |
+| `/history/series?seriesId={id}&seasonNumber={n}` | GET | Has an episode ever been grabbed, imported or deleted? (repair, first episodes that are searched again) |
 | `/command` | POST | `SeasonSearch`, `EpisodeSearch`, `ManualImport` |
 | `/queue` | GET | Download queue |
 | `/queue/{id}` | DELETE | Cancel download |
+| `/queue/grab/{id}` | POST | Hand a release over that waited because SABnzbd was away |
 | `/manualimport?downloadId={id}` | GET | Files of a blocked download |
 | `/tag` | GET, POST | Find / create the favorites tag |
 | `/system/status` | GET | `validate`, check for silent stops |
@@ -980,6 +1086,7 @@ Every request to Jellyfin carries `Authorization: MediaBrowser Token="<key>"` (J
 | `/UserFavoriteItems/{id}?userId={id}` (DELETE) | Take the star-giver's own heart off after a low star |
 | `/Users/{id}/Items/{id}`, `/Items/{id}` | A show's TVDB id |
 | `/Sessions` | Active playback |
+| `/System/ActivityLog/Entries`, `/Items?ids=…` | Plays the loop missed |
 | `/System/Info` | `validate`, check for silent stops |
 
 ### Seerr
@@ -996,6 +1103,8 @@ Every request to Jellyfin carries `Authorization: MediaBrowser Token="<key>"` (J
 |------|-------|
 | `queue` | Get download queue |
 | `queue` + `name=priority` | Set priority: -1 low, 0 normal, 1 high, 2 force. Any priority change also resumes a paused job |
+| `switch` | Move a job to a place in the queue |
+| `get_config` (`misc`) | How much disk space SABnzbd keeps free, asked only while its queue is paused |
 | `version` | `validate` |
 
 ### Maintainerr (optional)
@@ -1049,12 +1158,14 @@ A POST to `ALERT_WEBHOOK_URL`, and SMTP to `SMTP_HOST` with the server certifica
 ```
 Sonarr SeriesAdd -> POST :9191 -> webhook worker
 -> media_automation.py webhook <id>
-  -> determine_target_season (Seerr > files > S01)
+  -> determine_target_season (Seerr > earlier try > files > S01)
+  -> season_plan (whole season, or a small start)
   -> apply_monitoring (season flags first, then episodes in bulk)
   -> wait 15s + re-apply
-  -> trigger searches (SeasonSearch + EpisodeSearch for E01 previews)
+  -> whole season: SeasonSearch + EpisodeSearch for E01 previews
+     small start:  waiting rows in season_starts, then one EpisodeSearch
   -> 3x cleanup passes (10s, 20s, 30s) — re-apply + cleanup queue
-  -> record unlocked seasons
+  -> record unlocked seasons (only those without a rest)
 ```
 Assumes Jellyseerr's "Enable Automatic Search" is **off** on the Sonarr server — otherwise Sonarr's own `MissingEpisodeSearch` races this flow and over-grabs unrelated seasons.
 
@@ -1062,9 +1173,11 @@ Assumes Jellyseerr's "Enable Automatic Search" is **off** on the Sonarr server �
 ```
 Every 15m -> media_automation.py
 -> New series the webhook missed: as in flow 1
+-> Shows that started small: episodes and seasons announced later, flags set by hand
+-> Plays the loop missed (Jellyfin's activity log), only while a season waits
 -> For each user: query Jellyfin watched
-   -> E01 of a locked season watched: unlock that season
-   -> Season >= 75% of its aired episodes: unlock next, search, boost
+   -> An episode of a waiting season, or E01 of a locked one: unlock that season
+   -> Season >= 75% of its aired episodes: unlock next, priority High
 -> Once after the update to v1.13.4: fetch missed episodes
 -> In-progress boost, blocked imports, database cleanup
 Then -> housekeeping.py: stars from Trakt, old rows
@@ -1073,8 +1186,11 @@ Then -> housekeeping.py: stars from Trakt, old rows
 ### Flow 3: Playback Detection
 ```
 Every 45s, inside the scheduler -> check_active_playback
--> Poll Jellyfin /Sessions
--> E01 playing of locked season -> unlock, search, wait, boost(force_e02)
+-> Poll Jellyfin /Sessions; nobody tracked plays an episode that matters: done
+-> E01 of a locked season, or any episode of a waiting one
+   -> claim the season -> flag and episodes on -> SeasonSearch
+-> then the season-fetch step: what failed or is still missing
+-> then the force-queue step: its downloads to the top of SABnzbd, in order
 -> then the favorites step: a new heart protects and upgrades
 -> then the keep step: hearts, tags, stars -> verdict -> tags
 ```

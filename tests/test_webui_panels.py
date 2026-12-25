@@ -269,7 +269,8 @@ class WhatIsLoaded(unittest.TestCase):
                 self.assertTrue(path.startswith("/api/"), path)
         # A call to Trakt, Jellyfin or Radarr is a POST, so that no other website can start it. The names are
         # the exception; what they answer is kept for a minute.
-        self.assertEqual({"/api/overview", "/api/trakt", "/api/keep", "/api/lookup/people", "/api/lookup/profiles"},
+        self.assertEqual({"/api/overview", "/api/trakt", "/api/keep", "/api/shows/examples", "/api/lookup/people",
+                          "/api/lookup/profiles"},
                          {path for module in panels.MODULES for path in module.GET})
 
 
@@ -405,7 +406,8 @@ class AtAGlance(PageCase):
                            ("playback-loop", None), ("database", None), ("keep-held-leaving", "favorites"),
                            ("keep-held-hearts", "favorites"), ("keep-held-profiles", "favorites"),
                            ("keep-failed", "favorites"), ("keep-still-leaving:movie:1001", "favorites"),
-                           ("keep-setting", "favorites"), ("trakt-auth", "trakt"), ("trakt-auth-ended", "trakt"),
+                           ("keep-setting", "favorites"), ("seasons-switched-on", "cascade"),
+                           ("sabnzbd-disk-full", "connections"), ("trakt-auth", "trakt"), ("trakt-auth-ended", "trakt"),
                            ("something-of-a-later-release", None)):
             with self.subTest(key):
                 self.alert(key)
@@ -499,6 +501,15 @@ class WhatStays(PageCase):
         self.assertEqual(self.page.raw("/api/keep/confirm")[0], 404)
         self.assertEqual(before, (self.rows("SELECT * FROM keep_titles"), self.rows("SELECT * FROM keep_signals"),
                                   self.rows("SELECT * FROM app_state")))
+
+
+class NewShows(PageCase):
+    def test_a_sentence_for_every_choice(self):
+        text = self.get(self.enter(scene("empty")), "/api/shows/examples")["text"]
+        self.assertEqual(len(text), 9 * 4)
+        self.assertIn("4 of 24", text["2-0-1"])
+        self.assertIn("7 of 24", text["4-1-1"])
+        self.assertIn("all of season 1", text["0-0-1"])
 
 
 class Names(PageCase):

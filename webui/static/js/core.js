@@ -27,6 +27,7 @@
 //              App.field(key)                    one setting, App.allFields() all of them
 //              App.savedValue(key)               its saved value, or its default
 //              App.effective(key)                the same, with changes that are not saved yet
+//              App.fill({KEY: value})            put values into fields, not saved yet
 //              App.feature(id)                   one entry of config.features
 //              App.go(section, key)              open a page, and focus a setting on it
 //              App.restart(), App.save()
@@ -45,6 +46,7 @@
 //      poll     (data) => optional: ms until the next read, 0 = none
 //      attention (data) => optional: true puts a "!" beside the page in the menu
 //      say      (p) => optional: one line for screen readers, read out when it changes
+//      follows  true = also painted again when a setting on the page is changed
 //      start    true = also read when the page opens, and polled on every page
 //  A panel p has: p.id, p.data, p.error, p.busy, p.repaint(), p.load(), p.use(data) and
 //  p.send(path, body), a POST that sets p.busy and answers like App.api().
@@ -345,6 +347,11 @@ const App = (() => {
     for (const id of ids) if (!before.includes(id)) panels.get(id).load();
   }
 
+  /** A setting was changed: panels that show what the settings mean. */
+  function followPanels() {
+    for (const id of shown) if (panels.get(id).def.follows) panels.get(id).repaint();
+  }
+
   /** After a save or a restart: everything on the page, and what is always read. */
   function reloadPanels() {
     for (const [id, p] of panels) if (p.def.start || shown.includes(id)) p.load();
@@ -357,7 +364,7 @@ const App = (() => {
 
   return {
     $, h, s, swap, button, link, busy, plural, shape, pill, modePill, MODES, table, when, ago, duration, api, problem,
-    state, allFields, field, sectionOf, feature, shownValue, savedValue, effective, trouble, panel, panels, showPanels, reloadPanels, startPanels,
+    state, allFields, field, sectionOf, feature, shownValue, savedValue, effective, trouble, panel, panels, showPanels, followPanels, reloadPanels, startPanels,
     renderMenu() {},   // js/page.js
   };
 })();

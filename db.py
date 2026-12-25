@@ -114,6 +114,29 @@ SCHEMA = (
             last_error TEXT,
             PRIMARY KEY (media_type, ext_id)
         )"""),
+    ("season_starts", """
+        CREATE TABLE IF NOT EXISTS season_starts (
+            sonarr_id INTEGER NOT NULL,
+            season_number INTEGER NOT NULL,
+            title TEXT,
+            kind TEXT NOT NULL,
+            first_count INTEGER NOT NULL,
+            want_last INTEGER NOT NULL DEFAULT 0,
+            wanted TEXT NOT NULL,
+            known_total INTEGER,
+            start_complete INTEGER NOT NULL DEFAULT 0,
+            state TEXT NOT NULL,
+            started_at TEXT NOT NULL,
+            triggered_at TEXT,
+            triggered_by TEXT,
+            trigger_episode INTEGER,
+            priority TEXT,
+            monitored_at TEXT,
+            searched_at TEXT,
+            search_rounds INTEGER NOT NULL DEFAULT 0,
+            finished_at TEXT,
+            PRIMARY KEY (sonarr_id, season_number)
+        )"""),
 )
 
 # What prune() deletes: (table, SQL with one ? for the cutoff time, days to keep).
@@ -213,8 +236,10 @@ def claim_every(conn, key, seconds, now=None):
         cur = conn.execute(
             "INSERT INTO app_state (key, value, updated_at) VALUES (?, ?, ?) "
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at "
-            "WHERE app_state.value <= ?",
-            (f"every:{key}", json.dumps(iso(now)), iso(now), json.dumps(iso(now - timedelta(seconds=seconds)))))
+            # A time ahead of us is from a clock that was wrong and has been corrected since.
+            "WHERE app_state.value <= ? OR app_state.value > ?",
+            (f"every:{key}", json.dumps(iso(now)), iso(now), json.dumps(iso(now - timedelta(seconds=seconds))),
+             json.dumps(iso(now + timedelta(minutes=5)))))
         return cur.rowcount == 1
 
 

@@ -99,6 +99,10 @@ def build(folder, live=False, now=None):
         _insert(conn, "priority_boosts", {"sonarr_id": 1, "season_number": 2, "boosted_at": _ago(now, days=2)})
         _insert(conn, "episode_boosts",
                 {"sonarr_id": 1, "season_number": 2, "episode_number": 3, "boosted_at": _ago(now, days=1)})
+        _insert(conn, "season_starts",
+                {"sonarr_id": 2, "season_number": 1, "title": "Example Show 1", "kind": "start", "first_count": 2,
+                 "wanted": "[1, 2]", "known_total": 8, "start_complete": 1, "state": "waiting",
+                 "started_at": _ago(now, days=1)})
         _insert(conn, "favorite_items",
                 {"media_type": "movie", "ext_id": 1001, "arr_id": 1, "title": WOULD_KEEP, "favorited_by": "Anna",
                  "action": "upgraded", "processed_at": _ago(now, days=3), "searched_at": _ago(now, days=3),

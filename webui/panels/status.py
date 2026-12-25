@@ -40,6 +40,8 @@ _PROBLEMS = {
     "discovery-silent": ("discovery", "The nightly search has not finished for more than a day."),
     "discovery-empty": ("filters", "The last nightly searches asked for nothing. A rule may be too strict."),
     "playback-loop": ("scheduler", "The playback check hangs. Press Restart scheduler."),
+    "seasons-switched-on": ("cascade", "Many seasons were switched on in Sonarr at once, so nothing is fetched."),
+    "sabnzbd-disk-full": ("connections", "SABnzbd has stopped because its disk is full."),
     "keep-setting": ("favorites", "The settings for stars and hearts can't be read. Choose them again."),
     "keep-held-leaving": ("favorites", "Many titles would lose their place at once. They wait for your word."),
     "keep-held-hearts": ("favorites", "Many hearts are gone at once. Their titles wait for your word."),

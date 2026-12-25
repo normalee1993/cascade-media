@@ -6,6 +6,7 @@ maintainers can trace which real-world failure each guard exists to prevent.
 
 import io
 import os
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -22,8 +23,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import alerts
 import db
+import force_queue
 import media_automation
 import scheduler
+import season_starts
 import trakt_client
 import trakt_discovery
 
@@ -1112,16 +1115,16 @@ class ApiNoneResponseContractTests(unittest.TestCase):
             cancelled = media_automation.cleanup_unwanted_queue_items(1, "Show")
         self.assertEqual(cancelled, 0)
 
-    def test_boost_season_priority_skips_on_none_episodes(self):
-        # Past the configured/boosted guards: SABnzbd key set, season not yet
-        # boosted, then the episode fetch returns None.
-        conn = MagicMock()
+    def test_force_queue_skips_on_none_episodes(self):
+        # A season is being fetched and something is on its way, but the episode
+        # fetch returns None: SABnzbd must not be touched.
+        row = {"title": "Show", "trigger_episode": 1, "triggered_at": "2026-01-01T00:00:00+00:00", "priority": "force"}
         with patch.object(media_automation, "SABNZBD_API_KEY", "key"), \
-             patch.object(media_automation, "is_season_boosted", return_value=False), \
+             patch.object(force_queue.season_starts, "fetching", return_value={(1, 2): row}), \
+             patch.object(media_automation, "arr_queue", return_value=[{"seriesId": 1, "episodeId": 5, "downloadId": "n"}]), \
              patch.object(media_automation, "sonarr_get", return_value=None), \
-             patch.object(media_automation, "sabnzbd_get_queue") as mock_sab:
-            media_automation.boost_season_priority(conn, 1, 2, "Show")
-        # Bailed before touching the SABnzbd queue.
+             patch.object(media_automation, "sabnzbd_api") as mock_sab:
+            self.assertEqual(force_queue.enforce(MagicMock(), media_automation), 0)
         mock_sab.assert_not_called()
 
     def test_apply_monitoring_skips_when_series_detail_none(self):
@@ -1161,6 +1164,7 @@ class CleanupStaleDbGuardTests(unittest.TestCase):
             CREATE TABLE episode_boosts (sonarr_id INTEGER, season_number INTEGER, episode_number INTEGER, boosted_at TEXT);
             """
         )
+        db.ensure_schema(conn)
         # Seed three processed series.
         for sid in (10, 20, 30):
             conn.execute("INSERT INTO processed_series VALUES (?, ?, ?)", (sid, f"Show{sid}", "2026-01-01"))
@@ -1570,20 +1574,18 @@ class WebhookConcurrencyTests(unittest.TestCase):
 class InProcessPlaybackTests(unittest.TestCase):
     """WI-2: the playback check now runs IN-PROCESS in the scheduler loop instead
     of a per-interval subprocess. The risks this guards:
-      (a) a long blocking sleep freezing the long-lived scheduler / delaying
-          shutdown — the ~120s SABnzbd-queue wait must become interruptible via
-          stop_event so a SIGTERM returns promptly;
+      (a) a long blocking wait freezing the long-lived scheduler / delaying
+          shutdown — an unlock must return at once (v1.16.0);
       (b) an exception crashing the whole scheduler — the loop body try/except
           must swallow it and continue;
       (c) back-compat — the standalone `playback` CLI path (stop_event=None,
           session=None) must keep its original blocking behavior;
       (d) media_automation must NEVER import scheduler (no circular import).
-    All hermetic: Jellyfin/Sonarr are mocked; no network, no real 120s sleeps.
+    All hermetic: Jellyfin/Sonarr are mocked; no network, no real sleeps.
     """
 
     def _playing_session(self):
-        """One Jellyfin session: user u1 playing S02E01 of a show we DON'T match in
-        Sonarr — enough to reach the wait, while keeping the test bounded."""
+        """One Jellyfin session: user u1 playing S02E01."""
         return [{
             "NowPlayingItem": {
                 "Type": "Episode", "IndexNumber": 1,
@@ -1596,18 +1598,17 @@ class InProcessPlaybackTests(unittest.TestCase):
     def _sonarr_series(self):
         return [{"id": 1, "title": "Wait Show", "tvdbId": 555}]
 
-    # ---- (a) interruptible wait ------------------------------------------
+    # ---- (a) nothing to wait for ------------------------------------------
 
-    def test_long_wait_is_interrupted_promptly_when_stop_event_set(self):
-        """With a stop_event ALREADY set, the ~120s SABnzbd-queue wait must take
-        the stop_event.wait() path and return ~immediately (well under 120s) —
-        the whole point of making the in-process wait interruptible."""
-        stop_event = threading.Event()
-        stop_event.set()  # shutdown already requested
-
+    def test_an_unlock_never_waits(self):
+        """Up to v1.15 an unlock waited ~120s for SABnzbd inside the loop. Now it
+        claims the season, takes the first steps and returns; the loop does the rest."""
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
         episodes = [
             {"id": 10, "seasonNumber": 2, "episodeNumber": 1, "monitored": False},
-            {"id": 11, "seasonNumber": 2, "episodeNumber": 2, "monitored": False},
+            {"id": 11, "seasonNumber": 2, "episodeNumber": 2, "monitored": False,
+             "airDateUtc": "2026-01-01T00:00:00Z"},
         ]
 
         def fake_sonarr_get(endpoint, *a, **k):
@@ -1615,74 +1616,26 @@ class InProcessPlaybackTests(unittest.TestCase):
                 return self._sonarr_series()
             if endpoint.startswith("/episode"):
                 return episodes
-            return None
+            raise AssertionError(f"unexpected {endpoint}")
 
-        boost_called = {"n": 0}
-
-        def fake_boost(*a, **k):
-            boost_called["n"] += 1
-
-        conn = MagicMock()
-        # A real time.sleep would block 120s if the interruptible path were NOT
-        # taken — patch it to raise so any accidental blocking-sleep fails loudly.
-        def explode_sleep(_):
-            raise AssertionError("blocking time.sleep used despite stop_event being set")
-
-        with patch.object(media_automation, "DRY_RUN", False), \
+        event = MagicMock()
+        event.is_set.return_value = False
+        with patch.object(media_automation, "DB_PATH", os.path.join(folder, "a.db")), \
+             patch.object(media_automation, "DRY_RUN", False), \
              patch.object(media_automation, "JELLYFIN_USER_IDS", ["u1"]), \
              patch.object(media_automation, "jellyfin_get",
                           side_effect=lambda ep, *a, **k: self._playing_session() if ep == "/Sessions" else None), \
              patch.object(media_automation, "sonarr_get", side_effect=fake_sonarr_get), \
              patch.object(media_automation, "sonarr_put"), \
-             patch.object(media_automation, "sonarr_post"), \
-             patch.object(media_automation, "is_season_unlocked", return_value=False), \
-             patch.object(media_automation, "mark_season_unlocked"), \
-             patch.object(media_automation, "boost_season_priority", side_effect=fake_boost), \
-             patch.object(media_automation.time, "sleep", side_effect=explode_sleep), \
-             patch.object(media_automation, "SABNZBD_QUEUE_WAIT_SECONDS", 120):
-            start = time.monotonic()
-            media_automation.check_active_playback(conn, session=None, stop_event=stop_event)
-            elapsed = time.monotonic() - start
-
-        # Returned essentially immediately (the stop_event.wait(120) saw the set
-        # event and returned True at once → check_active_playback returned).
-        self.assertLess(elapsed, 5, "interruptible wait did not short-circuit on a set stop_event")
-        # Bailed at the wait → never reached the boost.
-        self.assertEqual(boost_called["n"], 0, "should have bailed before boost_season_priority")
-
-    def test_boost_backoff_wait_interruptible_with_stop_event(self):
-        """boost_season_priority's retry backoff must also be interruptible: with a
-        set stop_event, the second-attempt wait returns immediately (no time.sleep)
-        and the function bails."""
-        stop_event = threading.Event()
-        stop_event.set()
-        conn = MagicMock()
-
-        # Episodes exist for the season, but the Sonarr queue never yields a
-        # matching download → forces a retry, hitting the attempt>0 backoff wait.
-        episodes = [{"id": 10, "seasonNumber": 2, "episodeNumber": 2}]
-
-        def fake_sonarr_get(endpoint, *a, **k):
-            if endpoint.startswith("/episode"):
-                return episodes
-            if endpoint.startswith("/queue"):
-                return {"records": []}  # no matching downloads → retry
-            return None
-
-        with patch.object(media_automation, "DRY_RUN", False), \
-             patch.object(media_automation, "SABNZBD_API_KEY", "key"), \
-             patch.object(media_automation, "is_season_boosted", return_value=False), \
-             patch.object(media_automation, "sonarr_get", side_effect=fake_sonarr_get), \
-             patch.object(media_automation, "sabnzbd_get_queue", return_value=[]), \
-             patch.object(media_automation.time, "sleep",
-                          side_effect=AssertionError("blocking sleep used in boost backoff")):
-            start = time.monotonic()
-            media_automation.boost_season_priority(
-                conn, series_id=1, season_number=2, title="Wait Show",
-                force_e02=True, stop_event=stop_event,
-            )
-            elapsed = time.monotonic() - start
-        self.assertLess(elapsed, 5, "boost backoff wait did not short-circuit on a set stop_event")
+             patch.object(media_automation, "sonarr_post") as post, \
+             patch.object(media_automation.time, "sleep", side_effect=AssertionError("it waits")):
+            conn = media_automation.init_db()
+            self.addCleanup(conn.close)
+            media_automation.check_active_playback(conn, session=None, stop_event=event)
+        event.wait.assert_not_called()
+        self.assertEqual([c.args[0] for c in post.call_args_list], ["/seasonpass", "/command"])
+        self.assertTrue(media_automation.is_season_unlocked(conn, 1, 2))
+        self.assertEqual(list(season_starts.fetching(conn)), [(1, 2)])
 
     # ---- (b) exception inside check is contained by the loop pattern ------
 
@@ -1723,15 +1676,6 @@ class InProcessPlaybackTests(unittest.TestCase):
         # /Sessions was fetched with session defaulting to None (module-level requests).
         mock_jf.assert_called_once()
         self.assertIsNone(mock_jf.call_args.kwargs.get("session"))
-
-    def test_boost_season_priority_backcompat_signature(self):
-        """boost_season_priority still works with the original positional call
-        (no session, no stop_event) — SABnzbd unconfigured short-circuits cleanly."""
-        conn = MagicMock()
-        with patch.object(media_automation, "SABNZBD_API_KEY", ""):
-            # Original call shape from before the refactor.
-            media_automation.boost_season_priority(conn, 1, 2, "Show", force_e02=True)
-        # No assertion needed beyond "did not raise"; the empty-key guard returns early.
 
     def test_session_threads_through_to_sonarr_get(self):
         """When a session is supplied, check_active_playback must pass it down to

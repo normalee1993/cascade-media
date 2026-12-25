@@ -83,7 +83,7 @@ class EpisodeBoostLedgerTests(unittest.TestCase):
     def test_does_not_touch_season_priority_boosts(self):
         """The per-episode ledger is distinct from the season-level table."""
         media_automation.mark_episode_boosted(self.conn, 10, 2, 5)
-        self.assertFalse(media_automation.is_season_boosted(self.conn, 10, 2))
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM priority_boosts").fetchone()[0], 0)
 
 
 class InProgressBoostSweepTests(unittest.TestCase):
@@ -197,7 +197,7 @@ class InProgressBoostSweepTests(unittest.TestCase):
 
     def test_next_season_already_unlocked_skipped(self):
         """If the cascade already unlocked the next season, the in-progress boost
-        steps aside (boost_season_priority owns that path)."""
+        steps aside (force_queue owns that path)."""
         media_automation.mark_season_unlocked(self.conn, self.SERIES_ID, self.SEASON + 1, "tester")
         set_pri = self._run(watched_days_ago=1)
         set_pri.assert_not_called()

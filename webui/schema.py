@@ -70,6 +70,7 @@ def F(key, label, type="text", default="", help="", **extra):
     return field
 
 
+START, LATER = "How a new show starts", "Later seasons and downloads"
 HEARTS, STARS, QUALITY = "Hearts", "Stars and removed hearts", "Film quality"
 
 SECTIONS = [
@@ -216,24 +217,43 @@ SECTIONS = [
     },
     {
         "id": "cascade", "nav": "stays", "title": "New shows and seasons",
-        "intro": "How seasons unlock as people watch, and how downloads are prioritised.",
-        "panels": [], "panels_after": [],
+        "intro": "How much of a new show is fetched, how seasons unlock as people watch, and how "
+                 "downloads are prioritised.",
+        "panels": ["shows"], "panels_after": [],
         "fields": [
-            F("WATCH_THRESHOLD", "Watch threshold", "float", "0.75", min=0, max=1, restart=True,
+            F("NEW_SHOW_FIRST_EPISODES", "First episodes of a new show", "int", "0", min=0, max=100, group=START,
+              help="A new show starts with this many episodes of the requested season; the rest follows "
+                   "when somebody starts watching. 0 = the whole season at once. Shows that are set up "
+                   "already stay as they are."),
+            F("NEW_SHOW_LAST_EPISODE", "Also the last episode", "bool", "false", group=START,
+              help="Fetch the last episode of the requested season too, as soon as it is known. "
+                   "Only counts while the number above is not 0."),
+            F("NEW_SHOW_PREVIEWS", "Episode 1 of the other seasons", "bool", "true", group=START, blank="default",
+              help="A preview of every other season. Only counts while the number of first episodes "
+                   "is not 0; with 0 the previews always come."),
+            F("NEW_SHOW_REST_TRIGGER", "What fetches the rest", "select", "play", group=START,
+              choices=["play", "last-start", "watched"],
+              labels={"play": "Any episode is started", "last-start": "The last of the first episodes is started",
+                      "watched": "One episode is finished"},
+              help="Starting counts even if it is only for a few seconds."),
+            F("NEW_SHOW_REST_PRIORITY", "Priority of the rest", "select", "force", group=START,
+              choices=["normal", "high", "force"], labels={"normal": "Normal", "high": "High", "force": "Force"},
+              help="SABnzbd priority for the rest of a season somebody started watching. Force puts it "
+                   "ahead of everything, in the order it will be watched. Force also downloads while "
+                   "SABnzbd is paused or over its quota. Choose High if you want those brakes."),
+            F("WATCH_THRESHOLD", "Watch threshold", "float", "0.75", min=0, max=1, restart=True, group=LATER,
               help="Share of a season that must be watched before the next one unlocks "
                    "(0.75 = 75%)."),
             F("INPROGRESS_BOOST_WINDOW_DAYS", "In-progress boost window (days)", "int", "7", min=0, restart=True,
+              group=LATER,
               help="A new episode of a season someone played within this many days is bumped "
                    "to High priority in SABnzbd. 0 turns the boost off."),
-            F("AUTO_IMPORT_BLOCKED", "Auto-import \"matched by ID\" blocks", "bool", "true",
+            F("AUTO_IMPORT_BLOCKED", "Auto-import \"matched by ID\" blocks", "bool", "true", group=LATER,
               help="Resolve Sonarr/Radarr \"matched by ID, manual import required\" blocks "
                    "automatically. Files the *arr itself rejected are never forced."),
             F("NEW_SERIES_LOOKBACK_HOURS", "New series lookback (hours)", "int", "48", min=1, restart=True,
-              advanced=True, help="How far back each poll looks for newly added series."),
-            F("SABNZBD_QUEUE_WAIT_SECONDS", "SABnzbd queue wait (seconds)", "int", "120", min=0, restart=True,
-              advanced=True,
-              help="How long to wait for a grabbed episode to appear in SABnzbd's queue "
-                   "before giving up on prioritising it."),
+              advanced=True, help="How far back each poll looks for newly added series, at least. After a longer "
+                                  "break it looks back to the last poll that worked."),
         ],
     },
     {
@@ -357,7 +377,8 @@ SECTIONS = [
               help="How often the backup poll runs. Webhooks handle new series instantly; "
                    "the poll catches anything they miss."),
             F("PLAYBACK_CHECK_INTERVAL", "Playback check interval (seconds)", "int", "45", min=5, restart=True,
-              help="How often Jellyfin is checked for someone starting a preview episode."),
+              help="How often Jellyfin is checked for somebody starting an episode of a season that "
+                   "waits for its first play."),
             F("RUN_CATCHUP_ON_START", "Run catch-up on start", "bool", "false", restart=True,
               help="Bulk-import series Cascade isn't tracking yet every time the container starts."),
             F("WEBHOOK_SECRET", "Webhook secret", "secret", restart=True,

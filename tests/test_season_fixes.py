@@ -31,7 +31,9 @@ sys.path.insert(0, ROOT)
 import alerts
 import db
 import favorites
+import force_queue
 import media_automation as ma
+import season_starts
 from tests.test_service_helpers import BASE, Answer, Call
 
 USER = "user-1"
@@ -363,7 +365,7 @@ class SeasonCase(unittest.TestCase):
                     "SEERR_URL": "http://seerr.test:5055", "SEERR_API_KEY": "x", "SEERR_HEADERS": {},
                     "DB_PATH": path, "JELLYFIN_USER_IDS": [USER], "WATCH_THRESHOLD": 0.75,
                     "NEW_SERIES_LOOKBACK_HOURS": 48, "STALE_CLAIM_MINUTES": 30, "AUTO_IMPORT_BLOCKED": True,
-                    "INPROGRESS_BOOST_WINDOW_DAYS": 7, "SABNZBD_QUEUE_WAIT_SECONDS": 120}
+                    "INPROGRESS_BOOST_WINDOW_DAYS": 7}
         for name, value in settings.items():
             self.patch(patch.object(ma, name, value))
         self.sleeps = []
@@ -554,7 +556,7 @@ class UnlockTests(SeasonCase):
     def unlock(self, season=2, **kwargs):
         episodes = ma.sonarr_get("/episode?seriesId=1")
         return ma.unlock_and_download_season(self.conn, 1, season, "Example Show", "someone", episodes,
-                                             force_e02=False, **kwargs)
+                                             "high", **kwargs)
 
     def test_flag_then_one_call_for_the_episodes_then_the_search(self):
         self.assertTrue(self.unlock())
@@ -585,6 +587,7 @@ class UnlockTests(SeasonCase):
             with self.subTest(trouble):
                 with self.conn:
                     self.conn.execute("DELETE FROM unlocked_seasons")
+                    self.conn.execute("DELETE FROM season_starts")
                 self.sonarr._set_all(1, 2, False)
                 self.sonarr.commands.clear()
                 with self.world.broken("POST", "/seasonpass", trouble) as rule, \
@@ -603,19 +606,24 @@ class UnlockTests(SeasonCase):
         self.assertTrue(self.sonarr.flags(1)[2])
 
     def test_episodes_that_could_not_be_switched_on_are_not_forgotten(self):
-        """Noted as unlocked without its episodes, the season would never be tried again."""
+        """The season is claimed first, so the next pass of the loop has to go on with it."""
         for trouble in (Answer(500, {}), BUSY):
             with self.subTest(trouble.status_code):
+                with self.conn:
+                    self.conn.execute("DELETE FROM unlocked_seasons")
+                    self.conn.execute("DELETE FROM season_starts")
+                self.sonarr._set_all(1, 2, False)
+                self.sonarr.commands.clear()
                 with self.world.broken("PUT", "/episode/monitor", trouble):
-                    self.swallow(self.unlock)
-                self.assertFalse(ma.is_season_unlocked(self.conn, 1, 2))
-        self.unlock()
-        self.assertEqual(self.sonarr.on(1, 2), {1, 2, 3, 4})
-        self.assertTrue(ma.is_season_unlocked(self.conn, 1, 2))
+                    self.assertTrue(self.unlock())
+                self.assertEqual((self.sonarr.on(1, 2), self.sonarr.commands), (set(), []))
+                season_starts.drive(self.conn, ma)
+                self.assertEqual(self.sonarr.on(1, 2), {1, 2, 3, 4})
+                self.assertEqual([c["name"] for c in self.sonarr.commands], ["SeasonSearch"])
 
-    def test_the_waiting_times_are_the_old_ones(self):
+    def test_nothing_waits(self):
         self.unlock()
-        self.assertEqual(self.sleeps, [120, 30, 60])
+        self.assertEqual(self.sleeps, [])
 
     def test_playback_uses_its_own_connection_for_everything(self):
         self.world.sessions = [{"UserId": USER, "UserName": "someone", "NowPlayingItem": {
@@ -872,11 +880,11 @@ class BoostCase(SeasonCase):
 
 
 class SeasonBoostTests(BoostCase):
-    def boost(self, force_e02=False):
-        ma.boost_season_priority(self.conn, 1, 1, "Example Show", force_e02=force_e02)
+    """The downloads of a season that is being fetched with priority High."""
 
-    def marked(self):
-        return ma.is_season_boosted(self.conn, 1, 1)
+    def boost(self, priority="high"):
+        season_starts.claim(self.conn, 1, 1, "Example Show", "someone", priority, episode=1)
+        return force_queue.enforce(self.conn, ma)
 
     def test_nothing_is_lowered_and_nothing_is_resumed(self):
         self.job(1, "nzo-force", "Force")
@@ -886,50 +894,46 @@ class SeasonBoostTests(BoostCase):
         self.boost()
         self.assertEqual(self.states(), {"nzo-force": ("Force", "Queued"), "nzo-paused": ("Normal", "Paused"),
                                          "nzo-normal": ("High", "Queued"), "nzo-low": ("High", "Queued")})
-        self.assertTrue(self.marked())
 
-    def test_second_episode_first_the_rest_high(self):
+    def test_with_force_every_missing_episode_is_forced(self):
         for number in (2, 3, 4):
             self.job(number, f"nzo-{number}")
-        self.world.sab[2]["priority"] = "Force"
-        self.boost(force_e02=True)
-        self.assertEqual([s["priority"] for s in self.world.sab], ["Force", "High", "Force"])
+        self.boost("force")
+        self.assertEqual([s["priority"] for s in self.world.sab], ["Force"] * 3)
 
-    def test_jobs_that_are_high_already_count_as_done(self):
+    def test_jobs_that_are_high_already_need_nothing(self):
         self.job(1, "nzo-high", "High")
         self.job(2, "nzo-force", "Force")
-        self.boost()
+        self.assertEqual(self.boost(), 0)
         self.assertEqual(self.world.writes, [])
-        self.assertTrue(self.marked())
-        self.assertEqual(self.sleeps, [], "there is nothing to wait for")
 
     def test_a_job_on_page_three_is_found(self):
         self.sonarr.filler(450)
         self.job(2, "nzo-late")
         self.boost()
         self.assertEqual(self.states(), {"nzo-late": ("High", "Queued")})
-        self.assertTrue(self.marked())
 
-    def test_a_refused_change_is_not_noted_as_done(self):
+    def test_a_refused_change_is_tried_again(self):
         self.job(2, "nzo-a")
         with self.world.broken("GET", "/api", Answer(200, {"position": -1}), name="priority"):
-            self.boost()
-        self.assertFalse(self.marked())
+            self.assertEqual(self.boost(), 0)
+        self.assertEqual(self.boost(), 1)
+        self.assertEqual(self.states(), {"nzo-a": ("High", "Queued")})
 
-    def test_an_unreadable_queue_changes_nothing_and_is_not_noted(self):
+    def test_an_unreadable_queue_changes_nothing(self):
         self.job(2, "nzo-a")
         self.sonarr.filler(300)
         with self.world.broken("GET", "/queue", Answer(500, {}), page=2):
             self.boost()
         self.assertEqual(self.states(), {"nzo-a": ("Normal", "Queued")})
-        self.assertFalse(self.marked())
 
-    def test_dry_run_leaves_no_marker(self):
+    def test_dry_run_changes_nothing(self):
         self.job(2, "nzo-a")
         self.job(3, "nzo-high", "High")
+        season_starts.claim(self.conn, 1, 1, "Example Show", "someone", "high", episode=1)
         before = self.dump()
         with self.dry():
-            self.boost()
+            force_queue.enforce(self.conn, ma)
         self.assertEqual(self.world.writes, [])
         self.assertEqual(self.dump(), before)
         self.boost()
