@@ -1358,14 +1358,14 @@ class SourceTests(unittest.TestCase):
 
     def test_the_app_page_has_moved(self):
         for path in ("trakt_client.py", "trakt_discovery.py", "webui/trakt_auth.py", "webui/schema.py",
-                     "webui/static/app.js", ".env.example", "templates/cascade-media.xml", "README.md"):
+                     "webui/static/js/panels/trakt.js", ".env.example", "templates/cascade-media.xml", "README.md"):
             self.assertNotIn("trakt.tv/oauth/applications", read(path), path)
         self.assertIn("developer.trakt.tv/apps", schema.FIELDS["TRAKT_CLIENT_ID"]["help"])
         self.assertIn("only if your app has one", schema.FIELDS["TRAKT_CLIENT_SECRET"]["help"].lower())
 
     def test_the_notice_trakt_asks_for(self):
         """Only that it is there; which states show it is checked in a browser."""
-        page = "".join(read(os.path.relpath(p, ROOT)) for p in glob.glob(os.path.join(ROOT, "webui", "static", "*"))
+        page = "".join(read(os.path.relpath(p, ROOT)) for p in glob.glob(os.path.join(ROOT, "webui", "static", "**"), recursive=True)
                        if p.endswith((".js", ".html")))
         self.assertIn("Cascade Media uses Trakt but is not endorsed or certified by Trakt", page)
 

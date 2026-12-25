@@ -3434,6 +3434,87 @@ class CommandTests(KeepCase):
         self.assertKept(1002)
         self.assertEqual(self.home.radarr.labels(1001), {BOT})
 
+    def test_undo_that_radarr_did_not_do(self):
+        """It said yes and kept the tag: then nothing may claim that the tag is off."""
+        self.home.film(1001, BOT)
+        self.switch_on()
+        self.star(1001, 2)
+        self.loop(2)
+        self.home.before = lambda call: Answer(202, []) if call.path.endswith("/editor") else None
+        self.assertIn("1 titles still have the tag", self.command("undo"))
+        self.assertTrue(self.exit_code)
+        self.assertLeaving(1001)
+        self.assertEqual(self.decided(1001)["reason"], "low-star")
+        self.home.before = None
+        self.command("undo")
+        self.assertEqual((self.marks(1001), self.decided(1001)["reason"]), (set(), "undone"))
+        self.assertIn("taken off again", self.command("status"))
+
+    def test_undo_of_what_was_never_written(self):
+        """Held titles never had the tag: the page must not say so when the undo fails for the others."""
+        self.home.film(1001, BOT)
+        self.switch_on()
+        self.star(1001, 2)
+        self.loop(2)
+        for ext in range(1002, 1018):
+            self.home.film(ext, BOT)
+        self.loop(20)
+        for ext in range(1002, 1018):
+            self.star(ext, 2)
+        self.loop(2)
+        held = {row["ext_id"] for row in self.rows("keep_titles") if row["held"]}
+        self.assertGreater(len(held), 10)
+        self.home.before = lambda call: Answer(202, []) if call.path.endswith("/editor") else None
+        self.command("undo")
+        reasons = {row["ext_id"]: row["reason"] for row in self.rows("keep_titles")}
+        self.assertEqual({ext for ext, why in reasons.items() if why == "undone"}, held)
+
+    def test_a_heart_on_a_title_that_left_is_noted_before_the_first_live_pass(self):
+        """In a dry run there is no decision yet, but the page counts the hearts."""
+        self.set(KEEP_MODE="dry-run", FAVORITES_ENABLED="false")
+        for ext in (1001, 1002):
+            self.home.film(ext, BOT)
+            self.home.heart(ANNA, ext)
+        self.loop(3)
+        del self.home.radarr.titles[self.home.radarr.by_ext(1002)["id"]]
+        self.loop(20)
+        self.assertEqual(self.rows("keep_titles"), [])
+        self.assertEqual(db.get_state(self.conn, "keep:not-there"), [["movie", 1002]])
+
+    def test_titles_that_left_the_library_are_noted_for_the_page(self):
+        self.home.film(1001, BOT)
+        self.home.show(5001, BOT)
+        self.switch_on()
+        self.star(1001, 2)
+        self.star(5001, 2)
+        self.loop(2)
+
+        def note():
+            return self.conn.execute("SELECT value, updated_at FROM app_state WHERE key = 'keep:not-there'").fetchone()
+
+        self.assertIsNone(note())
+        film, show = self.home.radarr.by_ext(1001), self.home.sonarr.by_ext(5001)
+        rows = self.rows("keep_titles")
+        del self.home.radarr.titles[film["id"]]
+        self.loop(20)
+        first = note()
+        self.assertEqual(json.loads(first[0]), [["movie", 1001]])
+        self.loop(20)
+        self.assertEqual(note(), first, "written only when it changes")
+        self.assertEqual(self.rows("keep_titles"), rows, "the title may come back")
+        # Unknown is not "gone", and not "there" either.
+        del self.home.sonarr.titles[show["id"]]
+        for down in ("sonarr", "radarr"):
+            self.home.before = lambda call, name=down: DOWN if call.service == name else None
+            self.loop(20)
+            self.assertEqual(json.loads(note()[0]), [["movie", 1001]] if down == "sonarr"
+                             else [["movie", 1001], ["show", 5001]])
+        self.home.before = None
+        self.home.radarr.titles[film["id"]] = film
+        self.home.sonarr.titles[show["id"]] = show
+        self.loop(20)
+        self.assertEqual(json.loads(note()[0]), [])
+
     def test_validation(self):
         self.set(KEEP_MODE="off")
         self.assertEqual(keep.validation_report(), [])

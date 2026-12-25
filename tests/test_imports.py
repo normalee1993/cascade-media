@@ -21,12 +21,15 @@ def imports(path):
     with open(os.path.join(ROOT, path), encoding="utf-8") as f:
         tree = ast.parse(f.read(), path)
     out = {}
+    package = os.path.dirname(path).split(os.sep)
     for node in ast.walk(tree):
         names = []
         if isinstance(node, ast.Import):
             names = [a.name for a in node.names]
         elif isinstance(node, ast.ImportFrom):
-            base = "webui" if node.level else node.module
+            base = node.module
+            if node.level:  # from . import x, from .. import x
+                base = ".".join(package[:len(package) - node.level + 1] + ([node.module] if node.module else []))
             names = [base] + [f"{base}.{a.name}" for a in node.names]
         elif isinstance(node, ast.Call) and getattr(node.func, "attr", getattr(node.func, "id", "")) in (
                 "import_module", "__import__"):
@@ -48,6 +51,8 @@ def loaded(statement, cwd=ROOT):
 
 
 class SourceTests(unittest.TestCase):
+    WEBUI = [os.path.relpath(p, ROOT) for p in glob.glob(os.path.join(ROOT, "webui", "**", "*.py"), recursive=True)]
+
     def assertNever(self, path, *modules):
         found = imports(path)
         for module in modules:
@@ -55,7 +60,9 @@ class SourceTests(unittest.TestCase):
 
     def test_the_reader_sees_every_kind_of_import(self):
         found = imports("webui/server.py")
-        self.assertIn("webui.trakt_auth", found)
+        self.assertIn("webui.panels", found)
+        self.assertIn("webui.trakt_auth", imports("webui/panels/trakt.py"))
+        self.assertIn("webui.panels.trakt", imports("webui/panels/__init__.py"))
         self.assertIn("media_automation", imports("scheduler.py"))
         self.assertIn("trakt_discovery", imports("tests/test_alerts.py"))
 
@@ -82,9 +89,14 @@ class SourceTests(unittest.TestCase):
     def test_the_scheduler_process_never_loads_discovery(self):
         files = ["scheduler.py", "favorites.py", "alerts.py", "db.py", "settings.py", "media_automation.py",
                  "trakt_client.py", "keep.py", "trakt_ratings.py", "maintainerr.py", "people.py", "housekeeping.py"]
-        files += [os.path.relpath(p, ROOT) for p in glob.glob(os.path.join(ROOT, "webui", "*.py"))]
+        self.assertIn("webui/panels/keep.py", self.WEBUI)
+        files += self.WEBUI
         for path in files:
             self.assertNever(path, "trakt_discovery")
+
+    def test_the_page_loads_nothing_heavy(self):
+        for path in self.WEBUI:
+            self.assertNever(path, "trakt_discovery", "anthropic", "housekeeping", "scheduler")
 
     def test_nobody_imports_the_scheduler(self):
         for module in OURS - {"scheduler", "webui"}:
@@ -114,10 +126,16 @@ class ProcessTests(unittest.TestCase):
         self.assertIn("media_automation", modules)
         self.assertNotIn("trakt_discovery", modules)
 
+    def test_a_fresh_page_has_not_loaded_anything_heavy(self):
+        modules = loaded("import webui.server")
+        self.assertIn("webui.panels.keep", modules)
+        for heavy in ("trakt_discovery", "anthropic", "scheduler", "taste_profile"):
+            self.assertNotIn(heavy, modules)
+
     def test_importing_does_not_touch_the_data_folder(self):
         """DB_PATH points to a folder that can not be made; an import must not care."""
         for module in ("db", "settings", "alerts", "ops", "version", "trakt_client", "trakt_ratings", "people",
-                       "maintainerr", "keep", "housekeeping"):
+                       "maintainerr", "keep", "housekeeping", "webui.server"):
             self.assertIn(module, loaded(f"import {module}"))
 
 

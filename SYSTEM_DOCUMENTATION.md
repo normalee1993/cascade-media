@@ -158,10 +158,15 @@ SCHEDULER (scheduler.py) orchestrates everything:
 | `trakt_client.py` | The Trakt sign-in (v1.13.3): addresses, headers, stored tokens, and the only place that renews them |
 | `ops.py` | Operator commands: backup, verify, report, set, restart, rehearsal, restore (v1.13.2) |
 | `webui/overlay.py` | GUI settings overlay (v1.13.0) - layers `gui_settings.json` over the container environment; called first by every entrypoint |
-| `webui/schema.py` | Catalogue of every setting: type, default, limits, help, restart flag. **Must change with `.env.example`** |
-| `webui/server.py` | Password-protected GUI HTTP server + JSON API (thread of the scheduler) |
+| `webui/schema.py` | Catalogue of every setting, by page: type, default, limits, help, restart flag. **Must change with `.env.example`** |
+| `webui/server.py` | Password-protected GUI HTTP server (thread of the scheduler): login, cross-site check, route tables, configuration, restart |
+| `webui/features.py` | Which part is live, in dry run or off, and what waits for a restart (v1.15.0) |
+| `webui/panels/` | Routes of the page's panels: `status.py`, `trakt.py`, `keep.py`, and `lookup.py` for names (v1.15.0) |
+| `webui/runs.py` | The last poll, in memory (v1.15.0) |
+| `webui/db.py` | Read-only database queries for the panels (v1.15.0) |
+| `webui/jobs.py` | Longer work in child processes, with progress (v1.15.0) |
 | `webui/trakt_auth.py` | Trakt connection status + device-code sign-in for the GUI |
-| `webui/static/` | The page: `index.html`, `app.js`, `app.css` (Dracula palette), `logo.svg` |
+| `webui/static/` | The page: `index.html`, `app.css` (Dracula palette), `js/` (the scripts), `logo.svg`, `tmdb.svg` |
 | `requirements.txt` | Hash-pinned Python dependencies used by the Dockerfile and CI |
 | `docker-compose.yml` | Docker Compose service definition (read-only, capabilities dropped, 768 MB) |
 | `Dockerfile` | Container build (digest-pinned python:3.11-slim + hash-pinned deps; copies every `*.py` in the root and `webui/`; `/app` root-owned) |
@@ -171,7 +176,7 @@ SCHEDULER (scheduler.py) orchestrates everything:
 | `.github/workflows/docker-build.yml` | CI/CD for GHCR publishing (tests, SHA-pinned actions) |
 | `.github/dependabot.yml` | Weekly update PRs for actions, the base image and pip |
 | `templates/cascade-media.xml` | Unraid Community Applications template |
-| `tests/` | Unit tests (stdlib `unittest`, no network). `test_docs_sync.py` compares the documents with the code |
+| `tests/` | Unit tests (stdlib `unittest`, no network). `test_docs_sync.py` compares the documents with the code. `demo_data.py` writes a database of invented titles and can serve the page with it, `webui_fixtures.py` and `js/` run the page in a stub browser |
 | `docs/roadmap/` | Hand-off files per release and the shared conventions |
 | `README.md`, `CHANGELOG.md` | User documentation; what each release changed |
 | `logo.svg` / `logo.png` | Icon. Unraid needs the PNG (it caches icons as `.png` and cannot show an SVG) |
@@ -208,6 +213,7 @@ All but the main thread are daemon threads.
 | Trakt discovery | `TRAKT_DISCOVERY_ENABLED` | Sleeps until `TRAKT_DISCOVERY_TIME`, then runs discovery as a child process |
 | Web GUI (`webui`) | `WEBUI_PASSWORD` set | HTTP server on `WEBUI_PORT`, one thread per request |
 | `trakt-signin` | while a sign-in code waits | Asks Trakt every few seconds whether the code was approved |
+| `job-<name>` | while a job of the settings page runs | Reads the progress of its child process |
 
 **Steps of the playback loop** (`_loop_step`). Each step has its own error boundary: a failure is logged (with a traceback the first time in a row) and the next step still runs. A heartbeat before and after each step names it, so the watchdog can say which one hung. A step with a time limit runs inside `media_automation.call_policy()`. A database transaction a step left open is rolled back and logged as an error. The loop stops between steps on shutdown or when it was replaced. The `playback` step has no limit because unlocking a season waits `SABNZBD_QUEUE_WAIT_SECONDS` on purpose before it raises the downloads.
 
@@ -221,6 +227,7 @@ All but the main thread are daemon threads.
 | `_pending_lock` | in process | The set of queued webhook series (no duplicates, at most `MAX_PENDING_WEBHOOKS`) |
 | `_children_lock`, `_playback_state_lock` | in process | Bookkeeping: child processes to stop on shutdown; heartbeat and step |
 | `_state_lock`, `_validate_lock` in `webui/server.py` | in process | Saving settings; one connection test at a time |
+| `_lock` in `webui/jobs.py` | in process | The list of jobs, so that only one heavy job runs at a time |
 | `claim_series_for_processing` | row in `processed_series` | One process sets up a series; a claim older than `STALE_CLAIM_MINUTES` can be taken over |
 | `db.claim_every`, `db.once` | row in `app_state` | One caller per interval; a thing that must happen once |
 | `db.lock(name)` | file `.lock-<name>` in the data folder | One process at a time; the kernel frees it if the process dies |
@@ -238,7 +245,7 @@ There is deliberately no lock around webhooks: the claim in the database already
 | `trakt_discovery.py` | `discover` | Daily at `TRAKT_DISCOVERY_TIME` | `TRAKT_SCRIPT_TIMEOUT` |
 | `trakt_discovery.py` | `validate` | **Test connections** in the GUI | 180 s |
 
-Child processes get `oom_score_adj` 500: if memory runs out, the kernel stops a child before the scheduler. SIGTERM is passed on to them. The playback check runs inside the scheduler since v1.6.0; `media_automation.py playback` still exists for a check by hand.
+Child processes get `oom_score_adj` 500: if memory runs out, the kernel stops a child before the scheduler. SIGTERM is passed on to them, and to jobs of the settings page. The playback check runs inside the scheduler since v1.6.0; `media_automation.py playback` still exists for a check by hand.
 
 **Runs are recorded** in `job_runs` (v1.13.2, today only `discovery`): start, end, `ok` and, on failure, a reason: `timeout`, `database read-only` (exit code 3), `watched history unreadable` (4), otherwise `exit <n>`. Discovery itself adds how many titles it `requested`. Dry runs are not recorded, and a failure to record never stops a run.
 
@@ -544,7 +551,7 @@ These do nothing:
 | `python keep.py status` | Decisions, what is still to be written, what a brake holds |
 | `python keep.py old-stars` | Titles you have with a star at or above the threshold from before the switch-on. Only reads |
 | `python keep.py confirm` | Let go what the brakes hold; the loop does it within a minute, film profiles within 15 |
-| `python keep.py undo` | Take `leave-early` off everywhere, for going back. Set `KEEP_MODE=off` first |
+| `python keep.py undo` | Take `leave-early` off everywhere, for going back. Set `KEEP_MODE=off` first. The rows get the reason `undone` only after a second look has shown that the tag is really gone |
 | `python housekeeping.py run` | Run the background jobs that are due |
 
 ---
@@ -552,31 +559,95 @@ These do nothing:
 ## webui/ - Settings Web GUI
 
 ### Purpose
-A browser page (v1.13.0) for viewing and changing every setting in `.env.example`, connecting Trakt, testing connections and restarting the scheduler. Stdlib only; runs as a daemon thread inside the scheduler process. Off unless `WEBUI_PASSWORD` is set.
+A browser page (v1.13.0, rebuilt in v1.15.0) for viewing and changing every setting in `.env.example`, seeing what is live, in dry run or off, connecting Trakt, testing connections and restarting the scheduler. Stdlib only; runs as a daemon thread inside the scheduler process. Off unless `WEBUI_PASSWORD` is set. How to use it is in the [README](README.md#web-gui). It informs and changes settings. It decides nothing about titles, with one exception: letting go what a brake of `keep.py` holds back.
 
 ### How settings are stored and applied
 - Saved settings go to `gui_settings.json` next to the SQLite DB (`/data`, mode 660, written atomically). The container's `.env` is never modified.
 - `webui.overlay.apply()` is the first thing every entrypoint does (`scheduler.py`, `media_automation.py`, `trakt_discovery.py`, and `settings.py` for everything that imports it): it layers the file over `os.environ` before any configuration is read. **GUI values win over `.env`.** A missing or corrupt file is ignored (never blocks startup).
 - `--dry-run` on the command line sets `DRY_RUN=true` after that (v1.13.2), so it also wins over a saved `DRY_RUN=false`. `scheduler.py --dry-run` hands the flag to every poll, webhook and discovery run it starts. An `-e DRY_RUN=true` given to `docker exec` does not. Older images ignore the flag and run for real.
-- Poll, webhook, discovery and `docker exec` runs are fresh processes, so they pick up saved settings on their next run. Settings read by the long-running scheduler process (its schedule, the in-process playback monitor and favorites job, service URLs/keys, `WEBHOOK_SECRET`) carry `restart=True` in the schema and apply after **Restart scheduler**. The alert settings are read at the moment an alert is sent.
+- Poll, webhook, discovery and `docker exec` runs are fresh processes, so they pick up saved settings on their next run. Settings read by the long-running scheduler process (its schedule, the in-process playback monitor and favorites job, service URLs/keys, `WEBHOOK_SECRET`) carry `restart=True` in the schema and apply after **Restart scheduler**. `KEEP_*`, `MAINTAINERR_URL`, the Trakt app and the alert settings are read live, and `AUTO_IMPORT_BLOCKED` only by the poll, so these need no restart.
+- **What waits for a restart** (`features.py`): `server.start()` calls `remember_running()`, which keeps the values of all `restart=True` settings. `waiting_keys()` returns those that differ from what a new process would read now, so changing a setting back takes it off the list. That is read from the file, not from the scheduler's environment, so a file that `ops.py restore` has replaced counts too.
 - Restart = graceful shutdown (same path as SIGTERM) followed by `os.execv` of `scheduler.py`. It keeps PID 1, so it works with any container restart policy and never needs `docker compose`.
 - Protected keys are never taken from the GUI file: `WEBUI_PASSWORD`, `WEBUI_PORT`, `WEBUI_ENABLED` (reserved, not used), `WEBHOOK_PORT`, `DATA_DIR`, `DB_PATH`, `CONFIG_OVERRIDES_PATH`.
+
+### Pages and fields (`schema.py`)
+`GROUPS` is the menu; a group without a page is not sent to the browser. A page is one entry of `SECTIONS`: `id`, `nav` (its group), `title`, `intro`, `panels` above its fields, `panels_after` below them, `fields`. Each setting is on exactly one page, and at most **12 fields** of a page are visible; the rest is `advanced`. `connections` may have more, because a first setup needs all of them (today it has 12).
+
+| Key of a field | Meaning |
+|---|---|
+| `key`, `label`, `type`, `default`, `help` | Always there. Types: `url`, `secret`, `text`, `int`, `float`, `bool`, `select`, `list`, `time`, `mode` |
+| `restart`, `required`, `readonly`, `placeholder`, `min`, `max`, `choices`, `suggest` | As before v1.15.0. A `readonly` field is under Advanced by itself |
+| `pattern` with `pattern_hint`, `validator` | Checks on the server |
+| `advanced` | Under the fold-out "Advanced" |
+| `group` | Sub-heading; the fields of one group stand together |
+| `labels` | `{value: text}` for a `select` |
+| `show_if` | When the field is visible: a rule `{KEY: [values]}` or a list of rules. All keys of a rule must match, any rule shows the field. Only `select`, `mode` and `bool` may control others. Not used yet |
+| `suggest_from` | Address of a list of names: people as buttons, film profiles as a selection. A plain text field while the list can't be read. In a `list` of people only IDs count, so a saved name is marked and never looks chosen |
+| `free` | With `suggest_from`: own text is allowed next to the suggestions. Not used yet |
+
+**`mode`** has the values `off`, `dry-run` and `on`, for a part that can only look or also act (today `KEEP_MODE`). The page shows three radio buttons, `settings.value()` returns the text.
+
+**`cross_check(value, changed)`** holds the rules over several settings and returns `{key: message}`. `apply_changes()` calls it after each value has passed on its own and before anything is written. It judges only settings that this save changes, so an old mistake in `.env` does not block another setting. One rule so far: `FAVORITES_TAG` must not be `leave-early`.
+
+The page never hides a changed or wrong field, whatever `show_if` or Advanced say, and the search finds every setting.
+
+### Live, dry run or off (`features.py`)
+`states()` returns one entry per part: `id`, `title`, `page`, `mode`, `note`, `waiting` (a saved change of this part needs a restart), `global` (`DRY_RUN` turned `on` into `dry-run`).
+
+| Part | Page | Mode from |
+|---|---|---|
+| `discovery` | Picks and lists | `TRAKT_DISCOVERY_ENABLED` |
+| `hearts` | Keeping titles | `FAVORITES_ENABLED`, `FAVORITES_DRY_RUN` |
+| `keep` | Keeping titles | `KEEP_MODE`; `on` is a dry run while `FAVORITES_DRY_RUN` is on |
+| `profiles` | Keeping titles | Like `keep` if `KEEP_MANAGE_PROFILES` is on, otherwise `off` |
+| `imports` | New shows and seasons | `AUTO_IMPORT_BLOCKED` |
+
+`mode` is what runs now, not what was saved: a `restart=True` setting counts with its value from the start of the scheduler. `discovery` and `imports` run in new processes, so there `DRY_RUN` and `AUTO_IMPORT_BLOCKED` count as they are saved in the file at this moment. An empty switch is off, whatever its default is, as in the program.
 
 ### HTTP API (all behind HTTP Basic auth; any username, password = `WEBUI_PASSWORD`)
 | Route | Purpose |
 |---|---|
-| `GET /` , `/app.js`, `/app.css`, `/logo.svg` | The page |
-| `GET /api/config` | Every setting: value, source (`default` / `env` / `gui`), metadata. Secrets are reported as set/not set, never returned |
-| `POST /api/config` | `{"set": {KEY: value}, "reset": [KEY]}` — validated as a whole; nothing is written if any value is invalid. Body at most 256 KiB |
+| `GET /`, `/app.css`, `/logo.svg`, `/tmdb.svg`, `/js/…` | The page. `STATIC_FILES` and `JS_FILES` are fixed lists; no file name comes from a request |
+| `GET /api/config` | `groups`; `sections` with every setting: value, source (`default` / `env` / `gui`), metadata; an empty switch is sent as `false`; `features`; `waiting` (settings that wait for a restart) and `restart_pending`; `uptime_seconds`; `version`. Secrets are reported as set/not set, never returned |
+| `POST /api/config` | `{"set": {KEY: value}, "reset": [KEY]}` — validated as a whole; nothing is written if any value is invalid (400 with `errors` per setting) |
 | `POST /api/validate` | Runs `trakt_discovery.py validate` and returns its output (409 while one is running) |
-| `POST /api/restart` | Restarts the scheduler in place |
+| `POST /api/restart` | Restarts the scheduler in place (202). 409 with the names in `running` while a job of the page runs, unless the body is `{"force": true}` |
+| `GET /api/overview` | At a glance: `last_poll`, `last_discovery`, `problems` (open alerts), `features`, `waiting` and `dry_run` (the saved general one), so that a change made in another window shows up |
 | `GET /api/trakt` | Trakt state: `unconfigured` / `disconnected` / `expired` / `rejected` / `connected`, plus a pending sign-in code |
 | `POST /api/trakt/connect`, `/api/trakt/cancel` | Start / abandon a Trakt device-code sign-in |
+| `GET /api/keep` | Keeping titles: the mode, `counts`, `preview` (dry run only), the 20 `recent` decisions and what is `held` (live only), `leftover` (off, but titles were marked `leave-early`). Titles in `keep:not-there` are not counted. `held` has the `reasons` as sentences, `early` (so many will get `leave-early`) and a `fingerprint` of everything that is held |
+| `POST /api/keep/confirm` | **Let them go**: `{"fingerprint"}` from the page's last `GET /api/keep`. Runs the function behind `keep.py confirm`, under the same lock. 409 if something else is held by now, while the part is not live, or while the scheduler is busy with the same titles for more than 20 s |
+| `GET /api/lookup/people`, `/api/lookup/profiles` | `{"items": [{"value", "label"}]}`: Jellyfin accounts, Radarr's quality profiles. Good answers are kept for 60 s; 502 if the service doesn't answer or is not set up |
+
+Errors are `{"error": "…"}`. A body over 256 KB gets 413. Any crash inside a route is a 500 with a neutral text; the log gets the path, the kind of error, file and line, never the query, the body or the error's own text.
+
+### Panels
+A panel is the part of a page that is no setting. It has two halves with the same name: `webui/panels/<name>.py` and `webui/static/js/panels/<name>.js` (`lookup` has only the first, it serves names for fields).
+
+- A module has the tables `GET` and `POST`: `{path: fn}`. `fn(req)` returns `(status code, data)`. `req` offers `arg()`, `number()`, `raw(limit)` and `json()`; `BadRequest(message, code)` sends the message to the browser.
+- `server.py` checks the password for every request, and header and origin for every POST, **before** it looks up the route. A path that is used twice stops the start.
+- A GET reads only our own database and memory. What asks another service is a POST, except the names and the Trakt status, which are cached.
+- Panels never import `trakt_discovery` (it freezes the settings at import) or `anthropic`. `tests/test_imports.py` checks it.
+- `webui/db.py` opens a read-only connection per call and returns an empty list while the file or a table is missing, so a panel can show its empty state.
+- A new panel needs its module in `MODULES` (`webui/panels/__init__.py`), its id in `panels` of a page in `schema.py`, its script in `JS_FILES` and a `<script>` tag in `index.html`, in the same order. The rules for the script are the comment at the top of `js/core.js`.
+
+| Panel | Shows | Reads |
+|---|---|---|
+| `status` | At a glance | Last poll from memory (`runs.py`, empty after a restart), last discovery run from `job_runs` (dry runs are not recorded there), problems from the open alerts in `app_state` |
+| `trakt` | Trakt account | `webui/trakt_auth.py` |
+| `keep` | Keeping titles | `keep_titles`, `keep_signals`, and in `app_state` the preview of the dry run and what the brakes hold |
+
+### Jobs (`jobs.py`)
+For longer work that a page starts: `start(name, label, args, timeout, stdin, heavy)`, `status`, `cancel`, `running`. The work runs in a child process (`oom_score_adj` 500), one job per name and one heavy job in all at a time, with a time limit. The child prints one JSON object per line: `{"phase", "done", "total"}` while it works, `{"result"}` or `{"error"}` at the end. The state is in memory and ends with a restart; a stop of the container also stops the jobs. A child must not leave a process behind that holds its stdout: only the child itself is stopped, and the job counts as running until that stdout is closed. No page starts a job yet; the storage estimator will be the first.
+
+### The page script
+No build step and no framework. `index.html` loads `js/core.js` (elements, server calls, panels, the line for a fault in the page), `js/fields.js` (controls), `js/page.js` (menu, notices, saving, dialog, restart), `js/panels/*.js` and `js/main.js`, in the order of `JS_FILES`. Up to 820 px wide the menu is one selection list. The footer carries the notices that Trakt and TMDB ask for, word for word, and the version. How to test and preview the page is in [_shared-conventions.md](docs/roadmap/_shared-conventions.md).
 
 ### Security
 - No password, no GUI. Failed logins are delayed and logged.
 - State-changing requests need the `X-Cascade-Request: 1` header and a same-origin `Origin` (CSRF protection against a site riding the browser's saved Basic-auth login).
-- Strict `Content-Security-Policy: default-src 'self'`; the page loads nothing from the internet and builds all DOM with `textContent`.
+- Strict `Content-Security-Policy: default-src 'self'`; the page loads nothing from the internet, has no inline script or style and sets all content as text, never as markup.
+- The page shows film and show titles and the names of the Jellyfin accounts to whoever has the password.
 - Plain HTTP, like the webhook listener: LAN or reverse proxy only.
 
 ### Trakt sign-in
@@ -655,7 +726,7 @@ Defaults and meaning are in the [README table](./README.md#environment-variables
 | Premium bypass | `TRAKT_PREMIUM_BYPASS_ENABLED`, `TRAKT_PREMIUM_BYPASS_MIN_RATING`, `TRAKT_PREMIUM_BYPASS_LISTS`, `TRAKT_PREMIUM_BYPASS_FILTERS` | `trakt_discovery.py` |
 | Filters (TMDB) | `TMDB_API_KEY`, `TMDB_MAX_EPISODES`, `TMDB_MAX_SEASONS`, `TMDB_ALLOWED_SHOW_STATUS`, `TMDB_EXCLUDE_SHOW_TYPES`, `TMDB_ALLOWED_NETWORKS`, `TMDB_DISALLOWED_NETWORKS`, `TMDB_DISALLOWED_PROVIDERS`, `TMDB_PROVIDER_REGION`, `TMDB_ORIGINAL_LANGUAGE` | `trakt_discovery.py` |
 | AI discovery | `GEMINI_API_KEY`, `AI_MODEL`, `AI_WEB_SEARCH`, `AI_HISTORY_ITEMS`, `AI_SUGGESTIONS_MULTIPLIER`, `AI_TIMEOUT_SECONDS`, `AI_MIN_RATING`, `AI_MIN_VOTES` | `trakt_discovery.py` |
-| Taste profile | `AI_PROFILE`, `AI_PROFILE_JELLYFIN_USER`, `AI_PROFILE_HALF_LIFE_DAYS` | `trakt_discovery.py`, `taste_profile.py` |
+| Taste profile | `AI_PROFILE`, `AI_PROFILE_JELLYFIN_USER`, `AI_PROFILE_HALF_LIFE_DAYS` | `trakt_discovery.py`, `taste_profile.py`; `people.py` reads the Jellyfin user |
 | Favorites | `FAVORITES_ENABLED`, `FAVORITES_DRY_RUN`, `FAVORITES_FROM_PROFILE`, `FAVORITES_TO_PROFILE`, `FAVORITES_TAG`, `FAVORITES_TAG_SERIES`, `FAVORITES_SAB_PRIORITY`, `FAVORITES_CHECK_INTERVAL_SECONDS`, `FAVORITES_JELLYFIN_USER_IDS` | `favorites.py` |
 | What stays | `KEEP_MODE`, `KEEP_STAR_THRESHOLD`, `KEEP_MANAGE_PROFILES`, `MAINTAINERR_URL` | `keep.py`, `trakt_ratings.py`, `maintainerr.py` |
 | Alerts | `ALERT_WEBHOOK_URL`, `ALERT_EMAIL_TO`, `ALERT_EMAIL_FROM`, `ALERT_EMAIL_SUBJECT_PREFIX`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_USE_TLS` | `alerts.py`, `trakt_discovery.py` |
@@ -809,7 +880,8 @@ key TEXT PRIMARY KEY, value TEXT, updated_at TEXT
 -- "stars.on_since"   stars given before this moment do nothing. Owner: trakt_ratings.py
 -- "trakt.ratings-seen"   per type: Trakt's last change and our last read. Owner: trakt_ratings.py
 -- "keep:<name>" notes of keep.py: accounts read once, episode hearts, films waiting for their search, what the
---               brakes hold, the last confirm, the preview of a dry run, when Maintainerr's rules ran
+--               brakes hold, the last confirm, the preview of a dry run, when Maintainerr's rules ran,
+--               decided titles that are no longer in Radarr or Sonarr ("keep:not-there", for the page's numbers)
 -- "trakt:auth"     how the last renewal of the stored sign-in went: {"token" (short hash), "kind", "reason", "dead", "next_attempt"}. Owner: trakt_client.py
 ```
 
@@ -893,7 +965,7 @@ Every request to Jellyfin carries `Authorization: MediaBrowser Token="<key>"` (J
 | `/movie` | GET | Movies you have: the AI's do-not-suggest list, tags, profiles and file quality for `keep.py` |
 | `/movie?tmdbId={id}`, `/movie/{id}` | GET | Find a hearted movie, check a change |
 | `/movie/editor` | PUT | Set quality profile and monitoring, add or remove tags |
-| `/qualityprofile` | GET | Resolve profile names |
+| `/qualityprofile` | GET | Resolve profile names; the list on the settings page |
 | `/tag` | GET, POST | Find / create the favorites tag |
 | `/command` | POST | `MoviesSearch`, `ManualImport` |
 | `/queue`, `/manualimport?downloadId={id}` | GET | Blocked imports, downloads of upgraded movies |
@@ -902,7 +974,7 @@ Every request to Jellyfin carries `Authorization: MediaBrowser Token="<key>"` (J
 ### Jellyfin
 | Endpoint | Usage |
 |----------|-------|
-| `/Users`, `/Users/{id}` | Find a user by name; user info |
+| `/Users`, `/Users/{id}` | Find a user by name; user info; the names on the settings page |
 | `/Users/{id}/Items` | Watched episodes, favorites, play state for the taste profile |
 | `/Items?userId={id}` | Hearts, and which titles are there (`keep.py`) |
 | `/UserFavoriteItems/{id}?userId={id}` (DELETE) | Take the star-giver's own heart off after a low star |

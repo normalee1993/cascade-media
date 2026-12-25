@@ -1,0 +1,231 @@
+"""A small database full of invented titles: for the tests of the settings page
+and for a preview container that knows nobody's real library.
+
+    python tests/demo_data.py <folder>            writes <folder>/media_automation.db
+    python tests/demo_data.py <folder> --live     the same after the stars were switched on for real
+    python tests/demo_data.py <folder> --serve    writes it and shows the page, without the scheduler:
+                                                  the scheduler would look at the (missing) services
+                                                  and clear the list of what it would do. With --live
+                                                  the page shows the parts as live
+
+--serve needs WEBUI_PASSWORD. Every table that exists in the code has at least
+one row; tests/test_webui_panels.py fails when a later release forgets its own.
+"""
+
+import json
+import os
+import signal
+import sys
+import time
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+ANNA, BEN = "a11a0000000000000000000000000001", "be110000000000000000000000000002"
+SERVICES_PORT = 19191           # inside the preview container, see serve()
+READY = "CASCADE_DEMO_READY"
+PROFILES = ("Example WEB 2160p", "Example Remux 2160p")
+
+# What each part of the database is about, so that a test can look for it on the page.
+WOULD_KEEP = "The Copper Lighthouse"
+WOULD_LEAVE = "Ninety Paper Boats"
+WOULD_BE_HELD = "Orchard of Folded Glass"
+WOULD_MOVE = "A Clockmaker's Winter"
+KEPT = "Salt and Static"          # the newest decision in the live database
+OLDEST = "The Quiet Cartographer"  # decision number 21 and later: no longer listed
+HELD = ("Moss on the Moon", "Tin Whistle Summer", "Letters to a Glacier")
+HEART_GONE = "The Umbrella Orchestra"
+PROFILE_HELD = "Marble and Rain"
+COUNTS = {"heart": 5, "star": 2, "hand": 1, "leave_early": 3}
+
+
+def _ago(now, **kwargs):
+    return (now - timedelta(**kwargs)).astimezone(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def path_in(folder):
+    return os.path.join(folder, "media_automation.db")
+
+
+def _create(folder):
+    """Every table, made by the functions that own them."""
+    path = path_in(folder)
+    with patch.dict(os.environ, {"DB_PATH": path}):
+        import db
+        import favorites
+        import media_automation
+        import taste_profile
+        import trakt_discovery
+        with patch.object(media_automation, "DB_PATH", path), patch.object(trakt_discovery, "DB_PATH", path):
+            media_automation.init_db().close()
+            trakt_discovery.init_db().close()
+        conn = db.connect()
+        favorites.ensure_schema(conn)
+        taste_profile.ensure_metadata_table(conn)
+    return conn
+
+
+def _insert(conn, table, *rows):
+    for row in rows:
+        conn.execute(f"INSERT INTO {table} ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", list(row.values()))
+
+
+def _state(conn, now, facts):
+    _insert(conn, "app_state", *({"key": key, "value": json.dumps(value),
+                                  "updated_at": _ago(now)} for key, value in facts.items()))
+
+
+def _title(ext, title, verdict, reason, decided, **more):
+    row = {"media_type": "movie" if ext < 5000 else "show", "ext_id": ext, "arr_id": ext % 1000, "title": title,
+           "verdict": verdict, "reason": reason, "kept_since": decided if verdict == "keep" else None,
+           "decided_at": decided, "applied_at": decided, "tag_owner": "container" if verdict == "keep" else None,
+           "held": None, "check_after": None, "attempts": 0, "last_error": None}
+    return {**row, **more}
+
+
+def build(folder, live=False, now=None):
+    """Write the database. Returns its path."""
+    now = now or datetime.now(timezone.utc)
+    os.makedirs(folder, exist_ok=True)
+    conn = _create(folder)
+    with conn:
+        # ---- the older tables
+        _insert(conn, "processed_series",
+                {"sonarr_id": 1, "title": KEPT, "processed_at": _ago(now, days=9), "status": "done"})
+        _insert(conn, "unlocked_seasons",
+                {"sonarr_id": 1, "season_number": 2, "unlocked_by": "watched", "unlocked_at": _ago(now, days=2)})
+        _insert(conn, "priority_boosts", {"sonarr_id": 1, "season_number": 2, "boosted_at": _ago(now, days=2)})
+        _insert(conn, "episode_boosts",
+                {"sonarr_id": 1, "season_number": 2, "episode_number": 3, "boosted_at": _ago(now, days=1)})
+        _insert(conn, "favorite_items",
+                {"media_type": "movie", "ext_id": 1001, "arr_id": 1, "title": WOULD_KEEP, "favorited_by": "Anna",
+                 "action": "upgraded", "processed_at": _ago(now, days=3), "searched_at": _ago(now, days=3),
+                 "priority_state": "done", "priority_at": _ago(now, days=3)})
+        _insert(conn, "trakt_tokens",
+                {"id": 1, "access_token": "demo-access-token", "refresh_token": "demo-refresh-token",
+                 "expires_at": _ago(now, days=-6, hours=-2), "created_at": _ago(now, days=1)})
+        _insert(conn, "trakt_discovered",
+                {"media_type": "movie", "trakt_id": 71001, "tmdb_id": 1001, "title": WOULD_KEEP, "source": "trending",
+                 "discovered_at": _ago(now, days=12), "action": "requested", "rating": 7.8})
+        _insert(conn, "trakt_request_log",
+                {"media_type": "movie", "tmdb_id": 1001, "title": WOULD_KEEP, "source": "trending",
+                 "requested_at": _ago(now, days=12)})
+        _insert(conn, "ai_title_metadata",
+                {"tmdb_id": 1001, "media_type": "movie", "title": WOULD_KEEP, "keywords": '["lighthouse"]',
+                 "cast_names": '["Example Actor"]', "directors": '["Example Director"]', "runtime": 104,
+                 "collected_at": _ago(now, days=1)})
+
+        # ---- runs and problems
+        _insert(conn, "job_runs",
+                {"job": "discovery", "started_at": _ago(now, days=1, hours=9), "finished_at": _ago(now, days=1, hours=8.9),
+                 "ok": 0, "detail": '{"reason": "timeout"}'},
+                {"job": "discovery", "started_at": _ago(now, hours=9), "finished_at": _ago(now, hours=9, seconds=-195),
+                 "ok": 1, "detail": '{"requested": 4}'},
+                {"job": "something-else", "started_at": _ago(now, hours=1), "finished_at": _ago(now, hours=1),
+                 "ok": 0, "detail": "{}"})
+        _state(conn, now, {"alert:service-radarr": {"first": _ago(now, hours=5), "last": _ago(now, hours=5), "sent": 1},
+                             "alerts.sent": [_ago(now, hours=5)], "alerts.last-tick": _ago(now, minutes=4),
+                             "service:radarr": {"ok": _ago(now, hours=8), "down": _ago(now, hours=8),
+                                                "problem": "no connection"},
+                             "service:sonarr": {"ok": _ago(now, minutes=4), "down": None, "problem": ""}})
+
+        # ---- stars and hearts
+        for number, (ext, title, rating) in enumerate(((1001, WOULD_KEEP, 9), (1002, WOULD_LEAVE, 4))):
+            _insert(conn, "trakt_ratings",
+                    {"media_type": "movie", "trakt_id": 71000 + number, "tmdb_id": ext, "title": title, "rating": rating,
+                     "rated_at": _ago(now, hours=5), "is_thumb": 0, "hand_rating": rating,
+                     "hand_rated_at": _ago(now, hours=5), "changed_at": _ago(now, hours=5)})
+        _insert(conn, "keep_signals",
+                *({"media_type": "movie", "ext_id": ext, "source": "heart", "account": account, "state": "on",
+                   "since": _ago(now, days=20), "gone_since": gone, "seen_at": _ago(now, minutes=1)}
+                  for ext, account, gone in ((1003, ANNA, None), (1090, ANNA, _ago(now, minutes=50)),
+                                             (1091, BEN, _ago(now, minutes=50)))))
+        _insert(conn, "keep_titles", *_decisions(now, live))
+        if live:
+            _state(conn, now, {
+                "keep:hearts-held": [["movie", 1090, "heart", ANNA], ["movie", 1091, "heart", BEN]],
+                "keep:profiles-held": {"why": "many", "films": [[1300 + n, PROFILE_HELD if not n else f"Example Film {n}",
+                                                                 "to" if n % 2 else "from"] for n in range(11)]}})
+        else:
+            _state(conn, now, {"keep:preview": {"at": _ago(now, minutes=3), "films": [WOULD_MOVE], "titles": [
+                {"media_type": "movie", "ext_id": 1001, "title": WOULD_KEEP, "verdict": "keep", "reason": "star",
+                 "held": None},
+                {"media_type": "movie", "ext_id": 1002, "title": WOULD_LEAVE, "verdict": "leave_early",
+                 "reason": "low-star", "held": None},
+                {"media_type": "show", "ext_id": 5009, "title": WOULD_BE_HELD, "verdict": "leave_early",
+                 "reason": "low-star", "held": "leaving"}]}})
+    conn.close()
+    return path_in(folder)
+
+
+def _decisions(now, live):
+    """25 finished decisions, the newest first: 8 kept, 3 leaving early, 14 whose
+    protection ended. In the live database a brake holds back three more."""
+    kept = ["star", "heart", "heart", "heart", "heart-other", "heart", "star", "tag"]
+    rows = [_title(5100 + n, KEPT if not n else f"Example Show {n}", "keep", reason, _ago(now, hours=2 + n),
+                   tag_owner="hand" if reason == "tag" else "container") for n, reason in enumerate(kept)]
+    rows += [_title(1100 + n, f"Example Film {40 + n}", "leave_early", "low-star", _ago(now, hours=20 + n))
+             for n in range(3)]
+    rows += [_title(1200 + n, OLDEST if n == 13 else f"Example Film {60 + n}", "none", "", _ago(now, days=3 + n))
+             for n in range(14)]
+    if live:
+        rows += [_title(1400 + n, title, "leave_early", "low-star", _ago(now, minutes=30), applied_at=None, held="leaving")
+                 for n, title in enumerate(HELD)]
+        rows += [_title(1090, HEART_GONE, "keep", "heart", _ago(now, days=20)),
+                 _title(1091, "Example Film 91", "keep", "heart", _ago(now, days=20))]
+        # The two above are kept by a heart as well.
+        rows = [row for row in rows if row["ext_id"] not in (5101, 5102)]
+    return rows
+
+
+def serve(folder, live=False):
+    """The page alone, with small invented services behind it, until it is stopped."""
+    from tests import webui_fixtures
+    if os.environ.get(READY) != folder:
+        # Modules read settings once, when they are loaded. Start again with the
+        # settings in place; the restart button on the page does the same.
+        services = f"http://127.0.0.1:{SERVICES_PORT}"
+        for key, value in {**webui_fixtures.SCENES["live" if live else "demo"].settings, "DB_PATH": path_in(folder),
+                           "JELLYFIN_URL": services, "JELLYFIN_API_KEY": webui_fixtures.KEY,
+                           "RADARR_URL": services, "RADARR_API_KEY": webui_fixtures.KEY}.items():
+            os.environ.setdefault(key, value)
+        os.environ[READY] = folder
+        os.execv(sys.executable, [sys.executable, *sys.argv])
+
+    from webui import overlay, server
+    stop = []
+    for number in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(number, lambda *_: stop.append(1))
+    webui_fixtures.Services(SERVICES_PORT)
+    overlay.apply()
+    webui_fixtures.note_poll()
+    if server.start() is None:
+        sys.exit("The page did not start. Is WEBUI_PASSWORD set?")
+    print(f"The page is on port {os.environ.get('WEBUI_PORT') or server.DEFAULT_PORT}. Everything on it is invented.",
+          flush=True)
+    while not stop:
+        time.sleep(0.5)
+    server.exec_restart_if_requested()
+
+
+def main(argv):
+    folders = [arg for arg in argv[1:] if not arg.startswith("--")]
+    if len(folders) != 1 or set(argv[1:]) - set(folders) - {"--live", "--serve"}:
+        print(__doc__)
+        return 2
+    os.umask(0o007)
+    if os.path.exists(path_in(folders[0])):
+        if "--serve" not in argv:  # never add invented titles to a database that is there already
+            print(f"{path_in(folders[0])} exists already. Nothing was changed.")
+            return 1
+    else:
+        build(folders[0], live="--live" in argv)
+    if "--serve" in argv:
+        serve(folders[0], live="--live" in argv)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

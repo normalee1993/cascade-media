@@ -7,9 +7,13 @@ keys, so it never runs unauthenticated). Listens on WEBUI_PORT (default 9292).
   GET  /api/config       every setting: value, where it comes from, metadata
   POST /api/config       {"set": {KEY: value}, "reset": [KEY]} -> save overrides
   POST /api/validate     run `trakt_discovery.py validate`, return its output
-  POST /api/restart      restart the scheduler process in place
-  GET  /api/trakt        Trakt connection status (+ a sign-in code if one is pending)
-  POST /api/trakt/connect, /api/trakt/cancel   start / abandon a device-code sign-in
+  POST /api/restart      restart the scheduler process in place; {"force": true}
+                         also while a job of the page runs
+  The routes of the panels are in webui/panels/.
+
+The password is checked for every request, and the header and origin for every
+POST, before anything looks at which address was asked for. A route is a function
+that gets a Request and returns (status code, data).
 
 Secrets are write-only: the API reports whether one is set, never its value.
 """
@@ -24,24 +28,31 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
-from . import overlay, schema, trakt_auth
+import version
+
+from . import features, jobs, overlay, panels, schema
 
 log = logging.getLogger("webui")
 
 APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+# In the order index.html loads them. A fixed list: no file name ever comes from a request.
+JS_FILES = ("core.js", "fields.js", "page.js", "panels/status.js", "panels/trakt.js", "panels/keep.js", "main.js")
 STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.css": ("app.css", "text/css; charset=utf-8"),
-    "/app.js": ("app.js", "application/javascript; charset=utf-8"),
     "/logo.svg": ("logo.svg", "image/svg+xml"),
+    "/tmdb.svg": ("tmdb.svg", "image/svg+xml"),
+    **{f"/js/{name}": (f"js/{name}", "application/javascript; charset=utf-8") for name in JS_FILES},
 }
 
 DEFAULT_PORT = 9292
 MAX_BODY = 256 * 1024
+MAX_DROPPED = 8 * 1024 * 1024  # of a body that is too large; read, so the browser sees our answer
 REQUEST_TIMEOUT = 30
 VALIDATE_TIMEOUT = 180
 # Custom header every state-changing request must carry. A cross-site page
@@ -51,7 +62,6 @@ CSRF_HEADER = "X-Cascade-Request"
 
 _state_lock = threading.Lock()
 _validate_lock = threading.Lock()
-_restart_pending = [False]   # a saved change is waiting on a scheduler restart
 _restart_requested = threading.Event()
 _started_at = time.time()
 
@@ -85,11 +95,81 @@ def same_origin(headers):
         return False
 
 
+class BadRequest(Exception):
+    """The browser gets this message."""
+
+    def __init__(self, message, code=400):
+        super().__init__(message)
+        self.code = code
+
+
+class Request:
+    """What a route gets: the query values and, on demand, the body."""
+
+    def __init__(self, handler, query=""):
+        self._handler = handler
+        self._query = parse_qs(query, keep_blank_values=True)
+
+    def arg(self, name, default=""):
+        return (self._query.get(name) or [default])[0]
+
+    def number(self, name, default, lo, hi):
+        """A number from the query, kept between lo and hi."""
+        try:
+            value = float(self.arg(name, str(default)))
+        except ValueError:
+            value = float("nan")
+        if value != value:
+            raise BadRequest(f"{name} must be a number.")
+        return max(lo, min(hi, value))
+
+    def raw(self, limit):
+        """The body as bytes."""
+        try:
+            length = int(self._handler.headers.get("Content-Length", ""))
+        except ValueError:
+            length = -1
+        if length < 0:
+            raise BadRequest("The request has no length.")
+        body = self._handler.rfile
+        if length > limit:
+            left = min(length, MAX_DROPPED)
+            try:
+                while left > 0 and (chunk := body.read(min(65536, left))):
+                    left -= len(chunk)
+            except OSError:
+                pass
+            raise BadRequest(f"Too large (limit {limit // 1024} KB).", 413)
+        return body.read(length)
+
+    def json(self):
+        """The body as a dict."""
+        try:
+            data = json.loads(self.raw(MAX_BODY).decode("utf-8") or "{}")
+        except (ValueError, OSError):
+            raise BadRequest("invalid request body") from None
+        if not isinstance(data, dict):
+            raise BadRequest("invalid request body")
+        return data
+
+
+def _shown(spec, text):
+    """A choice as the program reads it, without spaces around it. A switch that is there but
+    empty is off, whatever its default is. Those with blank="default" have their default then."""
+    if spec["type"] in ("mode", "select") and text is not None:
+        return next((choice for choice in spec["choices"] if choice.lower() == text.strip().lower()), text.strip())
+    if spec["type"] != "bool" or text is None:
+        return text
+    return text.strip().lower() or (spec["default"] if spec.get("blank") == "default" else "false")
+
+
 def describe_config():
     """Everything the page needs to render, with secrets masked."""
     overrides = overlay.load()
     sections = []
     for section in schema.SECTIONS:
+        if not (section["fields"] or section["panels"] or section["panels_after"]):
+            continue
         fields = []
         for spec in section["fields"]:
             key = spec["key"]
@@ -100,22 +180,27 @@ def describe_config():
                 value, source = base, "env"
             else:
                 value, source = "", "default"
-            field = {k: v for k, v in spec.items() if k not in ("pattern", "validator")}
+            field = {k: v for k, v in spec.items() if k not in ("pattern", "validator", "blank")}
             field["source"] = source
             field["is_set"] = bool(value.strip())
             if spec["type"] == "secret":
                 field["value"] = ""
                 field["env_is_set"] = bool((base or "").strip())
             else:
-                field["value"] = value
-                field["env_value"] = base
+                field["value"] = value if source == "default" else _shown(spec, value)
+                field["env_value"] = _shown(spec, base)
             fields.append(field)
-        sections.append({"id": section["id"], "title": section["title"],
-                         "intro": section["intro"], "fields": fields})
+        sections.append({**section, "fields": fields})
+    waiting = features.waiting_keys()
+    used = {section["nav"] for section in sections}
     return {
+        "groups": [group for group in schema.GROUPS if group["id"] in used],
         "sections": sections,
-        "restart_pending": _restart_pending[0],
+        "features": features.states(),
+        "waiting": waiting,
+        "restart_pending": bool(waiting),  # ops.py reads it
         "uptime_seconds": int(time.time() - _started_at),
+        "version": version.VERSION,
     }
 
 
@@ -165,10 +250,12 @@ def apply_changes(payload):
         after.update(cleaned)
         changed = [k for k in set(before) | set(after)
                    if _effective(k, before) != _effective(k, after)]
+        errors = schema.cross_check(
+            lambda k: _effective(k, after) or str(schema.FIELDS[k]["default"]), set(changed))
+        if errors:
+            return errors, []
         if after != before:
             overlay.save(after)
-        if any(schema.FIELDS.get(k, {}).get("restart") for k in changed):
-            _restart_pending[0] = True
     return {}, sorted(changed)
 
 
@@ -204,6 +291,59 @@ def exec_restart_if_requested():
         sys.stdout.flush()
         sys.stderr.flush()
         os.execv(sys.executable, [sys.executable] + sys.argv)
+
+
+# ── Routes ───────────────────────────────────────────────────────────────────
+def _config(req):
+    return 200, describe_config()
+
+
+def _save(req):
+    try:
+        errors, changed = apply_changes(req.json())
+    except OSError as e:
+        log.error("Web GUI: could not save settings: %s", e)
+        raise BadRequest(f"Could not write the settings file: {e.strerror or type(e).__name__}", 500) from None
+    if errors:
+        return 400, {"errors": errors}
+    if changed:
+        log.info("Web GUI: settings changed: %s", ", ".join(changed))
+    return 200, {"changed": changed, "config": describe_config()}
+
+
+def _validate(req):
+    if not _validate_lock.acquire(blocking=False):
+        return 409, {"error": "A connection test is already running."}
+    try:
+        ok, output = run_validate()
+    finally:
+        _validate_lock.release()
+    return 200, {"ok": ok, "output": output}
+
+
+def _restart(req):
+    busy = jobs.running()
+    if busy and req.json().get("force") is not True:
+        return 409, {"error": f"Wait for this first: {', '.join(busy)}.", "running": busy}
+    threading.Thread(target=_trigger_restart, daemon=True, name="webui-restart").start()
+    return 202, {"status": "restarting"}
+
+
+GET_ROUTES = {"/api/config": _config}
+POST_ROUTES = {"/api/config": _save, "/api/validate": _validate, "/api/restart": _restart}
+
+
+def _add_routes(table, extra, owner):
+    """A path used twice would silently replace the first one."""
+    twice = sorted(set(table) & set(extra))
+    if twice:
+        raise RuntimeError(f"{owner} uses a route that is taken: {', '.join(twice)}")
+    table.update(extra)
+
+
+for _module in panels.MODULES:
+    _add_routes(GET_ROUTES, _module.GET, _module.__name__)
+    _add_routes(POST_ROUTES, _module.POST, _module.__name__)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -247,29 +387,32 @@ class Handler(BaseHTTPRequestHandler):
                    {"WWW-Authenticate": 'Basic realm="Cascade Media", charset="UTF-8"'})
         return False
 
-    def _read_json(self):
-        try:
-            length = int(self.headers.get("Content-Length", ""))
-        except ValueError:
-            return None
-        if length < 0 or length > MAX_BODY:
-            return None
-        try:
-            data = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
-        except (ValueError, UnicodeDecodeError, OSError):
-            return None
-        return data if isinstance(data, dict) else None
-
     # -- routes -----------------------------------------------------------
+    def _dispatch(self, route):
+        """Run one route. What goes wrong inside it is for the log: the path and the
+        kind of error, never the query, the body or the error's own text."""
+        parts = urlsplit(self.path)
+        try:
+            code, data = route(Request(self, parts.query))
+            body = json.dumps(data).encode("utf-8")
+        except BadRequest as e:
+            code, body = e.code, json.dumps({"error": str(e)}).encode("utf-8")
+        except Exception as e:
+            frames = traceback.extract_tb(e.__traceback__)
+            where = next((f for f in reversed(frames) if f.filename.startswith(APP_DIR)), frames[-1])
+            log.error("Web GUI: %s failed: %s in %s, line %s", parts.path, type(e).__name__,
+                      os.path.basename(where.filename), where.lineno)
+            code = 500
+            body = json.dumps({"error": "Something went wrong on the server. The container's log has the "
+                                        "details."}).encode("utf-8")
+        self._send(code, body, "application/json")
+
     def do_GET(self):
         if not self._authorized():
             return
         path = urlsplit(self.path).path
-        if path == "/api/config":
-            self._json(200, describe_config())
-            return
-        if path == "/api/trakt":
-            self._json(200, trakt_auth.status())
+        if path in GET_ROUTES:
+            self._dispatch(GET_ROUTES[path])
             return
         static = STATIC_FILES.get(path)
         if static is None:
@@ -291,44 +434,11 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get(CSRF_HEADER) != "1" or not same_origin(self.headers):
             self._json(403, {"error": "cross-site request refused"})
             return
-        path = urlsplit(self.path).path
-        if path == "/api/config":
-            payload = self._read_json()
-            if payload is None:
-                self._json(400, {"error": "invalid request body"})
-                return
-            try:
-                errors, changed = apply_changes(payload)
-            except OSError as e:
-                log.error("Web GUI: could not save settings: %s", e)
-                self._json(500, {"error": f"Could not write the settings file: {e.strerror or e}"})
-                return
-            if errors:
-                self._json(400, {"errors": errors})
-                return
-            if changed:
-                log.info("Web GUI: settings changed: %s", ", ".join(changed))
-            self._json(200, {"changed": changed, "config": describe_config()})
-        elif path == "/api/validate":
-            if not _validate_lock.acquire(blocking=False):
-                self._json(409, {"error": "A connection test is already running."})
-                return
-            try:
-                ok, output = run_validate()
-            finally:
-                _validate_lock.release()
-            self._json(200, {"ok": ok, "output": output})
-        elif path == "/api/trakt/connect":
-            ok, message = trakt_auth.start()
-            self._json(200 if ok else 400, {"ok": ok, "message": message, "trakt": trakt_auth.status()})
-        elif path == "/api/trakt/cancel":
-            trakt_auth.cancel()
-            self._json(200, {"trakt": trakt_auth.status()})
-        elif path == "/api/restart":
-            self._json(202, {"status": "restarting"})
-            threading.Thread(target=_trigger_restart, daemon=True, name="webui-restart").start()
-        else:
+        route = POST_ROUTES.get(urlsplit(self.path).path)
+        if route is None:
             self._json(404, {"error": "not found"})
+            return
+        self._dispatch(route)
 
 
 class _Server(ThreadingHTTPServer):
@@ -349,6 +459,7 @@ def start():
     except (ValueError, OSError) as e:
         log.error(f"Web GUI failed to start: {e}")
         return None
+    features.remember_running()
     threading.Thread(target=server.serve_forever, daemon=True, name="webui").start()
     log.info(f"  Web GUI: listening on port {port} (password required)")
     return server
