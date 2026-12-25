@@ -27,7 +27,7 @@ Your stars and hearts can decide which titles a cleanup tool such as Maintainerr
 - **A highly rated show no longer slips past the networks you block.** The premium bypass is meant to skip only the check whether a show has ended. For such a show it also skipped the checks after it: show type, networks, streaming providers, number of seasons and original language.
 
 ### Notes
-- SemVer: MINOR. Four new settings, all off or empty by default, and three new tables. 1202 unit tests.
+- SemVer: MINOR. Four new settings, all off or empty by default, and three new tables. 1205 unit tests.
 - To use it, add two rules to Maintainerr: README, "What stays: stars and hearts". When you switch it off again, run `keep.py undo`.
 
 ## [v1.13.4] - 2026-12-24

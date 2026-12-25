@@ -287,6 +287,11 @@ class _Pass:
         return (kind == "show" and any(not read["sure"] for read in reads)) or any(
             (kind, _plain(title["title"])) in read["nameless"] for read in reads)
 
+    def there(self, key):
+        """Is the title in Radarr or Sonarr? None = the list could not be read."""
+        titles = self.library.get(key[0])
+        return None if titles is None else key[1] in titles
+
     def stopping(self):
         return self.stop_event is not None and self.stop_event.is_set()
 
@@ -920,7 +925,8 @@ def _admit(p, items):
     after = max(day_ago, _moment(p.confirmed.get("at")) or day_ago)
     keys = {item["key"] for item in new}
     recent = sum(1 for key, row in p.rows.items() if key not in keys and key not in confirmed and (
-        row["held"] == HELD_LEAVING or (  # these wait for the same yes, however old they are
+        # These wait for the same yes, however old they are. A title that is no longer there needs none.
+        (row["held"] == HELD_LEAVING and p.there(key) is not False) or (
             (row["verdict"] == "leave_early" or (row["verdict"] != "keep" and row["kept_since"]))
             and after < (_moment(row["decided_at"]) or p.now) <= p.now + timedelta(hours=1))))
     if new and recent + len(new) > LEAVING_LIMIT:
@@ -1479,19 +1485,25 @@ CONFIRM_HOW = ("Look at them with\n  docker exec cascade-media python keep.py st
 
 def _report_brakes(p):
     """One alert per brake that holds something, and an end to it when it lets go."""
-    leaving = sum(1 for row in p.rows.values() if row["held"] == HELD_LEAVING)
+    def waiting(keys):
+        """(how many wait for a yes, may the alert end): a title that left Radarr or Sonarr needs none."""
+        there = [p.there(key) for key in keys]
+        return there.count(True), None not in there
+
+    leaving, certain = waiting(key for key, row in p.rows.items() if row["held"] == HELD_LEAVING)
     if leaving:
         alerts.notify(p.conn, "keep-held-leaving", f"{leaving} titles are waiting for your confirmation",
                       f"More than {LEAVING_LIMIT} titles would lose their protection or leave early within 24 hours. "
                       f"That is unusual, so {leaving} of them are held back and stay as they are. {CONFIRM_HOW}")
-    else:
+    elif certain:
         alerts.resolve(p.conn, "keep-held-leaving")
-    if p.held_hearts:
-        alerts.notify(p.conn, "keep-held-hearts", f"{len(p.held_hearts)} hearts are gone",
-                      f"{len(p.held_hearts)} hearts disappeared from Jellyfin close together, or all hearts of one "
+    hearts, certain = waiting(key[:2] for key in p.held_hearts)
+    if hearts:
+        alerts.notify(p.conn, "keep-held-hearts", f"{hearts} hearts are gone",
+                      f"{hearts} hearts disappeared from Jellyfin close together, or all hearts of one "
                       f"account. If nobody took them off, something is wrong in Jellyfin. Their titles stay protected "
                       f"until you confirm it; a heart that comes back needs nothing. {CONFIRM_HOW}")
-    elif p.hearts_complete:
+    elif certain and p.hearts_complete:
         alerts.resolve(p.conn, "keep-held-hearts")
     failing = sum(1 for row in p.rows.values() if row["applied_at"] is None and row["attempts"] >= ALERT_AFTER)
     if failing:

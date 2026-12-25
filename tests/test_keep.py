@@ -2327,6 +2327,61 @@ class BrakeTests(KeepCase):
         self.assertLessEqual(sum(self.marks(ext) == {"leave-early"} for ext in exts), 10)
         self.one_alert()
 
+    def delete(self, *exts):
+        """Somebody deletes the films in Radarr, and Jellyfin forgets them."""
+        for ext in exts:
+            del self.home.radarr.titles[self.home.radarr.by_ext(ext)["id"]]
+            self.home.vanish(ext)
+
+    def open_alerts(self):
+        return {row["key"] for row in self.rows("app_state") if row["key"].startswith("alert:keep-held")}
+
+    def test_held_titles_that_are_deleted_need_no_yes(self):
+        exts = range(1001, 1013)
+        for ext in (*exts, 1020, 1021):
+            self.home.film(ext, BOT)
+        self.switch_on()
+        for ext in exts:
+            self.star(ext, 1)
+        self.loop(3)
+        self.assertEqual(self.open_alerts(), {"alert:keep-held-leaving"})
+        self.clock.advance(hours=25)
+        kept = self.home.radarr.by_ext(1012)
+        self.delete(*exts)
+        self.loop(20)
+        self.assertEqual(self.open_alerts(), set())
+        self.star(1020, 1)  # one low star is nothing unusual
+        self.loop(3)
+        self.assertLeaving(1020)
+        self.home.radarr.titles[kept["id"]] = kept  # it comes back, and waits as before
+        self.loop(20)
+        self.assertEqual((self.marks(1012), self.open_alerts()), (set(), {"alert:keep-held-leaving"}))
+
+    def test_hearts_that_are_held_on_deleted_titles_need_no_yes(self):
+        for ext in (1001, 1002, 1003):
+            self.home.film(ext, BOT)
+            self.home.heart(ANNA, ext)
+        self.switch_on()
+        self.loop(3)
+        self.home.unheart(ANNA, 1001, 1002)
+        self.loop(20)
+        self.assertEqual(self.open_alerts(), {"alert:keep-held-hearts"})
+        self.delete(1001, 1002)
+        self.loop(20)
+        self.assertEqual(self.open_alerts(), set())
+
+    def test_the_alert_stays_while_radarr_is_away(self):
+        for ext in range(1001, 1013):
+            self.home.film(ext, BOT)
+        self.switch_on()
+        for ext in range(1001, 1013):
+            self.star(ext, 1)
+        self.loop(3)
+        self.home.before = lambda call: DOWN if call.service == "radarr" else None
+        self.loop(40)
+        self.assertEqual(self.open_alerts(), {"alert:keep-held-leaving"})
+        self.one_alert()
+
     def test_a_held_title_can_still_be_kept(self):
         for ext in range(1001, 1016):
             self.home.film(ext, BOT)
